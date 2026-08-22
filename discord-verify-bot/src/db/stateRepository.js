@@ -1,12 +1,13 @@
 const { pool } = require('./connection');
+const cryptoUtil = require('../utils/crypto');
 
 const FIELD_MAP = {
   step:                { col: 'step',                 jsonb: false },
   rulesAgreed:         { col: 'rules_agreed',          jsonb: false },
   selectedRoles:       { col: 'selected_roles',        jsonb: true  },
   contentPreference:   { col: 'content_preference',    jsonb: false },
-  intro:               { col: 'intro',                 jsonb: true  },
-  previousIntro:       { col: 'previous_intro',        jsonb: true  },
+  intro:               { col: 'intro',                 jsonb: true, encrypt: true },
+  previousIntro:       { col: 'previous_intro',        jsonb: true, encrypt: true },
   modMessageId:        { col: 'mod_message_id',        jsonb: false },
   editCategoryQueue:       { col: 'edit_category_queue',       jsonb: true  },
   previousSelectedRoles:  { col: 'previous_selected_roles',   jsonb: true  },
@@ -20,8 +21,8 @@ function rowToState(row) {
     rulesAgreed:       row.rules_agreed,
     selectedRoles:     row.selected_roles   ?? {},
     contentPreference: row.content_preference,
-    intro:             row.intro,
-    previousIntro:     row.previous_intro,
+    intro:             cryptoUtil.decryptJsonField(row.intro),
+    previousIntro:     cryptoUtil.decryptJsonField(row.previous_intro),
     modMessageId:      row.mod_message_id,
     editCategoryQueue:      row.edit_category_queue      ?? null,
     previousSelectedRoles:  row.previous_selected_roles  ?? null,
@@ -75,11 +76,14 @@ async function updateState(guildId, userId, updates) {
   const values     = [];
   let   i          = 1;
 
-  for (const [jsKey, { col, jsonb }] of Object.entries(FIELD_MAP)) {
+  for (const [jsKey, { col, jsonb, encrypt }] of Object.entries(FIELD_MAP)) {
     if (!(jsKey in updates)) continue;
     const val = updates[jsKey];
     setClauses.push(`${col} = $${i}${jsonb ? '::jsonb' : ''}`);
-    values.push(jsonb && val !== null ? JSON.stringify(val) : val);
+    const toStore = jsonb && val !== null
+      ? JSON.stringify(encrypt ? cryptoUtil.encryptJsonField(val) : val)
+      : val;
+    values.push(toStore);
     i++;
   }
 

@@ -1,11 +1,14 @@
 const { pool } = require('./connection');
+const cryptoUtil = require('../utils/crypto');
 
 async function findMember(discordUserId, guildId) {
   const { rows } = await pool.query(
     'SELECT * FROM members WHERE discord_user_id = $1 AND guild_id = $2',
     [discordUserId, guildId]
   );
-  return rows[0] ?? null;
+  const row = rows[0];
+  if (!row) return null;
+  return { ...row, intro: cryptoUtil.decryptJsonField(row.intro) };
 }
 
 async function upsertMemberOnJoin(discordUserId, guildId, username, joinedAt = new Date()) {
@@ -43,7 +46,7 @@ async function saveMemberOnVerify(discordUserId, guildId, { contentPreference, r
     contentPreference,
     roleAssigned,
     JSON.stringify(selectedRoles ?? {}),
-    JSON.stringify(intro ?? {}),
+    JSON.stringify(cryptoUtil.encryptJsonField(intro ?? {})),
   ]);
 }
 

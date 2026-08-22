@@ -94,6 +94,7 @@ async function initDb() {
       ALTER TABLE guild_settings      ADD COLUMN IF NOT EXISTS panel                   JSONB NOT NULL DEFAULT '{}';
       ALTER TABLE verification_states ADD COLUMN IF NOT EXISTS edit_category_queue     JSONB;
       ALTER TABLE verification_states ADD COLUMN IF NOT EXISTS previous_selected_roles JSONB;
+      ALTER TABLE verification_states ADD COLUMN IF NOT EXISTS status                  VARCHAR(20) NOT NULL DEFAULT 'ACTIVE';
     `);
     logger.info('Database tables initialized successfully');
   } finally {

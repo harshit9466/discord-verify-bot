@@ -29,6 +29,12 @@ if (!process.env.DATABASE_URL) {
   logger.error('DATABASE_URL is missing in .env file. Bot cannot start.');
   process.exit(1);
 }
+try {
+  require('./utils/crypto');
+} catch (err) {
+  logger.error(err.message);
+  process.exit(1);
+}
 
 // ---- Create Discord Client ----
 // "Intents" = Discord ko batao ki kaunse events receive karne hain
