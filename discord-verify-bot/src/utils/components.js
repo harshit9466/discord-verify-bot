@@ -25,6 +25,7 @@ const {
   TextInputBuilder,
   TextInputStyle,
 } = require('discord.js');
+const { getReminderStopDays, areReminderButtonsEnabled, SNOOZE_PRESET_DAYS, MAX_SNOOZE_DAYS } = require('./reminderWindow');
 
 // ============================================================
 // BUTTONS
@@ -435,7 +436,7 @@ function buildModPanelComponents(guildId) {
 }
 
 /**
- * Verification settings toggle buttons — ephemeral settings panel
+ * Verification settings toggle buttons — ephemeral settings panel (returns an array of rows)
  * customId prefix: verif:panel:stg-{action}:{guildId}
  */
 function buildVerifSettingsComponents(guildId, settings) {
@@ -467,11 +468,110 @@ function buildVerifSettingsComponents(guildId, settings) {
     .setLabel(s.modsRoleId ? '👮 Mods Role: ✅' : '👮 Set Mods Role')
     .setStyle(ButtonStyle.Secondary);
 
-  return new ActionRowBuilder().addComponents(toggleReminder, toggleKick, toggleInvite, editBtn, modsRoleBtn);
+  const buttonsOn = areReminderButtonsEnabled(s);
+  const toggleDmButtons = new ButtonBuilder()
+    .setCustomId(`verif:panel:stg-dm-buttons:${guildId}`)
+    .setLabel(buttonsOn ? '🔕 Stop/Snooze in DM: ON' : '🔕 Stop/Snooze in DM: OFF')
+    .setStyle(buttonsOn ? ButtonStyle.Success : ButtonStyle.Secondary);
+
+  const previewBtn = new ButtonBuilder()
+    .setCustomId(`verif:panel:stg-preview:${guildId}`)
+    .setLabel('👁️ Preview Reminder')
+    .setStyle(ButtonStyle.Secondary);
+
+  const editMsgBtn = new ButtonBuilder()
+    .setCustomId(`verif:panel:stg-edit-msg:${guildId}`)
+    .setLabel('📝 Edit Reminder Message')
+    .setStyle(ButtonStyle.Primary);
+
+  // Discord allows max 5 buttons per row
+  return [
+    new ActionRowBuilder().addComponents(toggleReminder, toggleKick, toggleInvite, editBtn, modsRoleBtn),
+    new ActionRowBuilder().addComponents(toggleDmButtons, previewBtn, editMsgBtn),
+  ];
 }
 
 /**
- * Verification settings modal — edit reminder hours, kick hours, invite link
+ * Reminder DM ke neeche member ke liye buttons (exactly 5 = one row)
+ * customId: verif:remind:{action}:{guildId}[:{days}]  (userId = whoever clicks, DM is private)
+ */
+function buildReminderDMButtons(guildId, { disabled = false } = {}) {
+  const snoozeButtons = SNOOZE_PRESET_DAYS.map(days =>
+    new ButtonBuilder()
+      .setCustomId(`verif:remind:snooze:${guildId}:${days}`)
+      .setLabel(`Snooze ${days} day${days === 1 ? '' : 's'}`)
+      .setEmoji('😴')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(disabled),
+  );
+  return new ActionRowBuilder().addComponents(
+    ...snoozeButtons,
+    new ButtonBuilder()
+      .setCustomId(`verif:remind:snoozecustom:${guildId}`)
+      .setLabel('Snooze custom…')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(disabled),
+    new ButtonBuilder()
+      .setCustomId(`verif:remind:stop:${guildId}`)
+      .setLabel('Stop reminders')
+      .setEmoji('🔕')
+      .setStyle(ButtonStyle.Danger)
+      .setDisabled(disabled),
+  );
+}
+
+/**
+ * Reminder message editor — mod panel. Blank fields = default text.
+ * customId: verif:modal:reminderMsg:{guildId}
+ */
+function buildReminderMessageModal(guildId, currentSettings, defaults) {
+  const s = currentSettings || {};
+  const title = new TextInputBuilder()
+    .setCustomId('reminderTitle')
+    .setLabel('Title (blank = default)')
+    .setStyle(TextInputStyle.Short)
+    .setValue((s.reminderTitle?.trim() || defaults.title).slice(0, 100))
+    .setMaxLength(100)
+    .setRequired(false);
+
+  const message = new TextInputBuilder()
+    .setCustomId('reminderMessage')
+    .setLabel('Message — {server} = server name')
+    .setStyle(TextInputStyle.Paragraph)
+    .setValue((s.reminderMessage?.trim() || defaults.message).slice(0, 1500))
+    .setMaxLength(1500)
+    .setRequired(false);
+
+  return new ModalBuilder()
+    .setCustomId(`verif:modal:reminderMsg:${guildId}`)
+    .setTitle('Edit Reminder Message')
+    .addComponents(
+      new ActionRowBuilder().addComponents(title),
+      new ActionRowBuilder().addComponents(message),
+    );
+}
+
+/**
+ * Custom snooze modal — member apne days type karta hai
+ * customId: verif:modal:snooze:{guildId}
+ */
+function buildSnoozeModal(guildId) {
+  const days = new TextInputBuilder()
+    .setCustomId('days')
+    .setLabel(`Snooze reminders for how many days? (1-${MAX_SNOOZE_DAYS})`)
+    .setStyle(TextInputStyle.Short)
+    .setPlaceholder('e.g. 10')
+    .setMinLength(1)
+    .setMaxLength(2)
+    .setRequired(true);
+  return new ModalBuilder()
+    .setCustomId(`verif:modal:snooze:${guildId}`)
+    .setTitle('Snooze reminders')
+    .addComponents(new ActionRowBuilder().addComponents(days));
+}
+
+/**
+ * Verification settings modal — edit reminder hours, reminder stop days, kick hours, invite link
  */
 function buildVerifSettingsModal(guildId, currentSettings) {
   const s = currentSettings || {};
@@ -499,6 +599,16 @@ function buildVerifSettingsModal(guildId, currentSettings) {
     .setMaxLength(3)
     .setRequired(true);
 
+  const reminderStopDays = new TextInputBuilder()
+    .setCustomId('reminderStopDays')
+    .setLabel('Stop reminders after how many days? (0=never)')
+    .setStyle(TextInputStyle.Short)
+    .setPlaceholder('e.g. 7 — counted from when the member joined, 0 = never stop')
+    .setValue(String(getReminderStopDays(s)))
+    .setMinLength(1)
+    .setMaxLength(3)
+    .setRequired(true);
+
   const inviteLink = new TextInputBuilder()
     .setCustomId('inviteLink')
     .setLabel('Server invite link (kick + leave DMs)')
@@ -510,6 +620,7 @@ function buildVerifSettingsModal(guildId, currentSettings) {
 
   modal.addComponents(
     new ActionRowBuilder().addComponents(reminderHours),
+    new ActionRowBuilder().addComponents(reminderStopDays),
     new ActionRowBuilder().addComponents(autoKickHours),
     new ActionRowBuilder().addComponents(inviteLink),
   );
@@ -718,6 +829,9 @@ module.exports = {
   buildModPanelComponents,
   buildNotifyToggleButton,
   buildVerifSettingsComponents,
+  buildReminderDMButtons,
+  buildSnoozeModal,
+  buildReminderMessageModal,
   buildVerifSettingsModal,
   buildEditMenuButtons,
   buildRoleCategoryPickerMenu,

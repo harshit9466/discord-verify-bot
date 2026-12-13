@@ -95,6 +95,7 @@ const eventRepo    = require('./db/eventRepository');
 const settingsRepo = require('./db/settingsRepository');
 const embeds       = require('./utils/embeds');
 const components   = require('./utils/components');
+const { getReminderStopDays, areReminderButtonsEnabled } = require('./utils/reminderWindow');
 
 client.once('clientReady', async () => {
   // Load persisted settings from DB into in-memory config cache
@@ -164,9 +165,14 @@ client.once('clientReady', async () => {
 
       const pendingRoleId = config.roles?.verificationPendingRoleId;
 
-      // Reminder pass
+      // Reminder pass (regular reminders, then the one reminder owed after a member's snooze ends)
       if (vs.reminderEnabled && vs.reminderHours > 0) {
-        const rows = await memberRepo.getMembersNeedingReminder(guildId, vs.reminderHours).catch(() => []);
+        const regularRows = await memberRepo.getMembersNeedingReminder(guildId, vs.reminderHours, getReminderStopDays(vs)).catch(() => []);
+        const snoozeRows  = await memberRepo.getMembersNeedingSnoozeReminder(guildId).catch(() => []);
+        const rows = [
+          ...regularRows.map(r => ({ ...r, afterSnooze: false })),
+          ...snoozeRows.map(r => ({ ...r, afterSnooze: true })),
+        ];
         for (const row of rows) {
           try {
             const member = await guild.members.fetch(row.discord_user_id).catch(() => null);
@@ -185,10 +191,16 @@ client.once('clientReady', async () => {
               continue;
             }
             await member.user.send({
-              embeds: [embeds.buildReminderDMEmbed(guild.name, vs.autoKickEnabled, vs.autoKickHours)],
+              embeds: [embeds.buildReminderDMEmbed(guild.name, vs.autoKickEnabled, vs.autoKickHours, vs)],
+              components: areReminderButtonsEnabled(vs) ? [components.buildReminderDMButtons(guildId)] : [],
             }).catch(() => {});
-            await memberRepo.markReminderSent(row.discord_user_id, guildId);
-            logger.info(`Verification reminder sent to ${row.discord_user_id} in ${guildId}`);
+            if (row.afterSnooze) {
+              await memberRepo.markSnoozeReminderSent(row.discord_user_id, guildId);
+              logger.info(`Post-snooze verification reminder sent to ${row.discord_user_id} in ${guildId}`);
+            } else {
+              await memberRepo.markReminderSent(row.discord_user_id, guildId);
+              logger.info(`Verification reminder sent to ${row.discord_user_id} in ${guildId}`);
+            }
           } catch (err) {
             logger.error(`Reminder failed for ${row.discord_user_id}:`, { error: err.message });
           }

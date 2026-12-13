@@ -9,6 +9,7 @@
 // ============================================================
 
 const { EmbedBuilder } = require('discord.js');
+const { getReminderStopDays, areReminderButtonsEnabled } = require('./reminderWindow');
 
 // ---- Color constants (hex codes) ----
 const COLORS = {
@@ -499,20 +500,31 @@ function buildRejectionStatsEmbed(reasons, days) {
     .setTimestamp();
 }
 
+// Default reminder text — mods can override title/message from the mod panel.
+// {server} is replaced with the server name.
+const DEFAULT_REMINDER_TITLE   = '⏰ Reminder — Complete Your Verification!';
+const DEFAULT_REMINDER_MESSAGE =
+  `Hey! You haven't completed your verification in **{server}** yet.\n\n` +
+  `Head back to the server and click the **🔐 Start Verification** button in the verify channel.`;
+
 /**
  * Reminder DM — unverified member ko milta hai after reminderHours
+ * verifSettings.reminderTitle / reminderMessage (optional) = mod's custom text.
+ * Auto-kick warning is always appended when auto-kick is on, so a custom message can't hide it.
  */
-function buildReminderDMEmbed(guildName, autoKickEnabled, autoKickHours) {
-  let desc = `Hey! You haven't completed your verification in **${guildName}** yet.\n\n`;
-  desc += `Head back to the server and click the **🔐 Start Verification** button in the verify channel.\n\n`;
+function buildReminderDMEmbed(guildName, autoKickEnabled, autoKickHours, verifSettings = {}) {
+  const customMessage = verifSettings?.reminderMessage?.trim();
+  const customTitle   = verifSettings?.reminderTitle?.trim();
+
+  let desc = (customMessage || DEFAULT_REMINDER_MESSAGE).split('{server}').join(guildName);
   if (autoKickEnabled && autoKickHours > 0) {
-    desc += `⚠️ You have **${autoKickHours} hours from joining** to complete verification — after that you'll be removed from the server.`;
-  } else {
-    desc += `Take your time — just don't forget to complete it! 😊`;
+    desc += `\n\n⚠️ You have **${autoKickHours} hours from joining** to complete verification — after that you'll be removed from the server.`;
+  } else if (!customMessage) {
+    desc += `\n\nTake your time — just don't forget to complete it! 😊`;
   }
   return new EmbedBuilder()
     .setColor(COLORS.YELLOW)
-    .setTitle('⏰ Reminder — Complete Your Verification!')
+    .setTitle(customTitle || DEFAULT_REMINDER_TITLE)
     .setDescription(desc)
     .setTimestamp();
 }
@@ -537,8 +549,12 @@ function buildKickDMEmbed(guildName, inviteLink) {
  */
 function buildVerifSettingsEmbed(settings) {
   const s = settings || {};
+  const stopDays = getReminderStopDays(s);
+  const reminderStop = stopDays > 0
+    ? `stops **${stopDays} day${stopDays === 1 ? '' : 's'}** after joining`
+    : 'no end date';
   const reminderStatus = s.reminderEnabled
-    ? `✅ ON — reminder after **${s.reminderHours ?? 12}h**`
+    ? `✅ ON — reminder after **${s.reminderHours ?? 12}h**, ${reminderStop}`
     : '❌ OFF';
   const kickStatus = s.autoKickEnabled
     ? `✅ ON — kick after **${s.autoKickHours ?? 24}h**`
@@ -547,6 +563,9 @@ function buildVerifSettingsEmbed(settings) {
     ? (s.kickInviteLink ? `✅ ON — \`${s.kickInviteLink}\`` : '✅ ON — *(no link set — edit to add)*')
     : '❌ OFF';
   const modsRoleStatus = s.modsRoleId ? `<@&${s.modsRoleId}>` : '*(not set)*';
+  const reminderTextStatus = (s.reminderTitle?.trim() || s.reminderMessage?.trim())
+    ? '✏️ Custom — use 👁️ Preview to see it'
+    : 'Default';
 
   return new EmbedBuilder()
     .setColor(COLORS.BLURPLE)
@@ -554,6 +573,10 @@ function buildVerifSettingsEmbed(settings) {
     .setDescription('Configure auto-reminder and auto-kick for unverified members.')
     .addFields(
       { name: '⏰ Reminder DM',       value: reminderStatus },
+      { name: '📝 Reminder Message',  value: reminderTextStatus },
+      { name: '🔕 Stop / Snooze in DM', value: areReminderButtonsEnabled(s)
+          ? '✅ ON — members can stop their reminders, or snooze them (1, 3, 7 or custom days) and get one more reminder after'
+          : '❌ OFF' },
       { name: '🚪 Auto-Kick',         value: kickStatus },
       { name: '🔗 Invite Link',        value: `${inviteStatus}\n*(sent on kick and unverified-leave DM)*` },
       { name: '👮 Mods Role',          value: `${modsRoleStatus}\n*(mentioned in unverified-leave DM)*` },
@@ -665,6 +688,8 @@ module.exports = {
   buildModPanelEmbed,
   buildRejectionStatsEmbed,
   buildReminderDMEmbed,
+  DEFAULT_REMINDER_TITLE,
+  DEFAULT_REMINDER_MESSAGE,
   buildKickDMEmbed,
   buildVerifSettingsEmbed,
   buildEditMenuEmbed,
