@@ -11,7 +11,7 @@
 
 require('dotenv').config(); // .env file padhta hai
 
-const { Client, GatewayIntentBits, Partials } = require('discord.js');
+const { Client, GatewayIntentBits, Partials, Options } = require('discord.js');
 const fs   = require('fs');
 const path = require('path');
 const logger = require('./utils/logger');
@@ -53,6 +53,17 @@ const client = new Client({
     Partials.User,
     Partials.GuildMember,
   ],
+  // discord.js keeps up to 200 messages per channel and never sweeps them by default.
+  // Every reminder DM stays cached in that member's DM channel, so memory grew ~5 MB/day.
+  // No code reads the message cache: panel and mod-queue messages are loaded with
+  // messages.fetch(id), which falls back to the API when the message isn't cached.
+  sweepers: {
+    ...Options.DefaultSweeperSettings,
+    messages: {
+      interval: 3_600, // every hour
+      lifetime: 1_800, // drop cached messages older than 30 minutes
+    },
+  },
 });
 
 // ---- Auto-load all event files ----
