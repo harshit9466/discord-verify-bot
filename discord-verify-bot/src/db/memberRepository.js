@@ -70,14 +70,17 @@ async function updateMemberStatus(discordUserId, guildId, status) {
   );
 }
 
-async function getMembersNeedingReminder(guildId, reminderHours) {
+// reminderStopDays: 0 = no limit. Otherwise members whose latest join is older
+// than this many days are skipped (window restarts if they leave and rejoin).
+async function getMembersNeedingReminder(guildId, reminderHours, reminderStopDays = 0) {
   const { rows } = await pool.query(`
     SELECT discord_user_id FROM members
     WHERE guild_id = $1
       AND verification_status NOT IN ('VERIFIED', 'TIMED_OUT', 'REJECTED', 'LEFT_UNVERIFIED')
       AND first_joined_at < NOW() - ($2 * INTERVAL '1 hour')
       AND (reminder_sent_at IS NULL OR reminder_sent_at < NOW() - ($2 * INTERVAL '1 hour'))
-  `, [guildId, reminderHours]);
+      AND ($3::int <= 0 OR COALESCE(last_joined_at, first_joined_at) > NOW() - ($3 * INTERVAL '1 day'))
+  `, [guildId, reminderHours, reminderStopDays]);
   return rows;
 }
 

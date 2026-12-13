@@ -471,7 +471,7 @@ function buildVerifSettingsComponents(guildId, settings) {
 }
 
 /**
- * Verification settings modal — edit reminder hours, kick hours, invite link
+ * Verification settings modal — edit reminder hours, reminder stop days, kick hours, invite link
  */
 function buildVerifSettingsModal(guildId, currentSettings) {
   const s = currentSettings || {};
@@ -499,6 +499,16 @@ function buildVerifSettingsModal(guildId, currentSettings) {
     .setMaxLength(3)
     .setRequired(true);
 
+  const reminderStopDays = new TextInputBuilder()
+    .setCustomId('reminderStopDays')
+    .setLabel('Stop reminders after how many days? (0=never)')
+    .setStyle(TextInputStyle.Short)
+    .setPlaceholder('e.g. 7 — counted from when the member joined, 0 = never stop')
+    .setValue(String(s.reminderStopDays ?? 0))
+    .setMinLength(1)
+    .setMaxLength(3)
+    .setRequired(true);
+
   const inviteLink = new TextInputBuilder()
     .setCustomId('inviteLink')
     .setLabel('Server invite link (kick + leave DMs)')
@@ -510,6 +520,7 @@ function buildVerifSettingsModal(guildId, currentSettings) {
 
   modal.addComponents(
     new ActionRowBuilder().addComponents(reminderHours),
+    new ActionRowBuilder().addComponents(reminderStopDays),
     new ActionRowBuilder().addComponents(autoKickHours),
     new ActionRowBuilder().addComponents(inviteLink),
   );

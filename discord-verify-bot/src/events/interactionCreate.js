@@ -13,6 +13,7 @@ const eventRepo   = require('../db/eventRepository');
 const modSubRepo    = require('../db/modSubscriberRepository');
 const statsRepo     = require('../db/statsRepository');
 const settingsRepo  = require('../db/settingsRepository');
+const { parseReminderStopDays } = require('../utils/reminderWindow');
 
 module.exports = {
   name: 'interactionCreate',
@@ -1169,14 +1170,20 @@ async function modal_saveVerifSettings(interaction, parts) {
     return interaction.reply({ content: '❌ Invalid hours — enter a positive number (minimum 1).', flags: MessageFlags.Ephemeral });
   }
 
+  const reminderStop = parseReminderStopDays(interaction.fields.getTextInputValue('reminderStopDays'), reminderHoursRaw);
+  if (reminderStop.error) {
+    return interaction.reply({ content: reminderStop.error, flags: MessageFlags.Ephemeral });
+  }
+
   const config     = getGuildConfig(guildId);
   const dbSettings = await settingsRepo.getVerifSettings(guildId).catch(() => null);
   const current    = dbSettings ?? config?.verificationSettings ?? {};
   const updated    = {
     ...current,
-    reminderHours:  reminderHoursRaw,
-    autoKickHours:  autoKickHoursRaw,
-    kickInviteLink: inviteLink,
+    reminderHours:    reminderHoursRaw,
+    reminderStopDays: reminderStop.value,
+    autoKickHours:    autoKickHoursRaw,
+    kickInviteLink:   inviteLink,
   };
   await settingsRepo.saveVerifSettings(guildId, updated);
   if (config) config.verificationSettings = updated;

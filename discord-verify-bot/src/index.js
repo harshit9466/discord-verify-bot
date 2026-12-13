@@ -95,6 +95,7 @@ const eventRepo    = require('./db/eventRepository');
 const settingsRepo = require('./db/settingsRepository');
 const embeds       = require('./utils/embeds');
 const components   = require('./utils/components');
+const { getReminderStopDays } = require('./utils/reminderWindow');
 
 client.once('clientReady', async () => {
   // Load persisted settings from DB into in-memory config cache
@@ -166,7 +167,7 @@ client.once('clientReady', async () => {
 
       // Reminder pass
       if (vs.reminderEnabled && vs.reminderHours > 0) {
-        const rows = await memberRepo.getMembersNeedingReminder(guildId, vs.reminderHours).catch(() => []);
+        const rows = await memberRepo.getMembersNeedingReminder(guildId, vs.reminderHours, getReminderStopDays(vs)).catch(() => []);
         for (const row of rows) {
           try {
             const member = await guild.members.fetch(row.discord_user_id).catch(() => null);

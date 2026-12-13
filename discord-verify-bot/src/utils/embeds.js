@@ -9,6 +9,7 @@
 // ============================================================
 
 const { EmbedBuilder } = require('discord.js');
+const { getReminderStopDays } = require('./reminderWindow');
 
 // ---- Color constants (hex codes) ----
 const COLORS = {
@@ -537,8 +538,12 @@ function buildKickDMEmbed(guildName, inviteLink) {
  */
 function buildVerifSettingsEmbed(settings) {
   const s = settings || {};
+  const stopDays = getReminderStopDays(s);
+  const reminderStop = stopDays > 0
+    ? `stops **${stopDays} day${stopDays === 1 ? '' : 's'}** after joining`
+    : 'no end date';
   const reminderStatus = s.reminderEnabled
-    ? `✅ ON — reminder after **${s.reminderHours ?? 12}h**`
+    ? `✅ ON — reminder after **${s.reminderHours ?? 12}h**, ${reminderStop}`
     : '❌ OFF';
   const kickStatus = s.autoKickEnabled
     ? `✅ ON — kick after **${s.autoKickHours ?? 24}h**`
