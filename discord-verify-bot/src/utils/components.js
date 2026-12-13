@@ -474,10 +474,20 @@ function buildVerifSettingsComponents(guildId, settings) {
     .setLabel(buttonsOn ? '🔕 Stop/Snooze in DM: ON' : '🔕 Stop/Snooze in DM: OFF')
     .setStyle(buttonsOn ? ButtonStyle.Success : ButtonStyle.Secondary);
 
+  const previewBtn = new ButtonBuilder()
+    .setCustomId(`verif:panel:stg-preview:${guildId}`)
+    .setLabel('👁️ Preview Reminder')
+    .setStyle(ButtonStyle.Secondary);
+
+  const editMsgBtn = new ButtonBuilder()
+    .setCustomId(`verif:panel:stg-edit-msg:${guildId}`)
+    .setLabel('📝 Edit Reminder Message')
+    .setStyle(ButtonStyle.Primary);
+
   // Discord allows max 5 buttons per row
   return [
     new ActionRowBuilder().addComponents(toggleReminder, toggleKick, toggleInvite, editBtn, modsRoleBtn),
-    new ActionRowBuilder().addComponents(toggleDmButtons),
+    new ActionRowBuilder().addComponents(toggleDmButtons, previewBtn, editMsgBtn),
   ];
 }
 
@@ -485,26 +495,60 @@ function buildVerifSettingsComponents(guildId, settings) {
  * Reminder DM ke neeche member ke liye buttons (exactly 5 = one row)
  * customId: verif:remind:{action}:{guildId}[:{days}]  (userId = whoever clicks, DM is private)
  */
-function buildReminderDMButtons(guildId) {
+function buildReminderDMButtons(guildId, { disabled = false } = {}) {
   const snoozeButtons = SNOOZE_PRESET_DAYS.map(days =>
     new ButtonBuilder()
       .setCustomId(`verif:remind:snooze:${guildId}:${days}`)
       .setLabel(`Snooze ${days} day${days === 1 ? '' : 's'}`)
       .setEmoji('😴')
-      .setStyle(ButtonStyle.Secondary),
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(disabled),
   );
   return new ActionRowBuilder().addComponents(
     ...snoozeButtons,
     new ButtonBuilder()
       .setCustomId(`verif:remind:snoozecustom:${guildId}`)
       .setLabel('Snooze custom…')
-      .setStyle(ButtonStyle.Secondary),
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(disabled),
     new ButtonBuilder()
       .setCustomId(`verif:remind:stop:${guildId}`)
       .setLabel('Stop reminders')
       .setEmoji('🔕')
-      .setStyle(ButtonStyle.Danger),
+      .setStyle(ButtonStyle.Danger)
+      .setDisabled(disabled),
   );
+}
+
+/**
+ * Reminder message editor — mod panel. Blank fields = default text.
+ * customId: verif:modal:reminderMsg:{guildId}
+ */
+function buildReminderMessageModal(guildId, currentSettings, defaults) {
+  const s = currentSettings || {};
+  const title = new TextInputBuilder()
+    .setCustomId('reminderTitle')
+    .setLabel('Title (blank = default)')
+    .setStyle(TextInputStyle.Short)
+    .setValue((s.reminderTitle?.trim() || defaults.title).slice(0, 100))
+    .setMaxLength(100)
+    .setRequired(false);
+
+  const message = new TextInputBuilder()
+    .setCustomId('reminderMessage')
+    .setLabel('Message — {server} = server name')
+    .setStyle(TextInputStyle.Paragraph)
+    .setValue((s.reminderMessage?.trim() || defaults.message).slice(0, 1500))
+    .setMaxLength(1500)
+    .setRequired(false);
+
+  return new ModalBuilder()
+    .setCustomId(`verif:modal:reminderMsg:${guildId}`)
+    .setTitle('Edit Reminder Message')
+    .addComponents(
+      new ActionRowBuilder().addComponents(title),
+      new ActionRowBuilder().addComponents(message),
+    );
 }
 
 /**
@@ -787,6 +831,7 @@ module.exports = {
   buildVerifSettingsComponents,
   buildReminderDMButtons,
   buildSnoozeModal,
+  buildReminderMessageModal,
   buildVerifSettingsModal,
   buildEditMenuButtons,
   buildRoleCategoryPickerMenu,

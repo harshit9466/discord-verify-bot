@@ -83,6 +83,7 @@ async function handleModalSubmit(interaction, parts) {
   else if (parts[1] === 'modal' && parts[2] === 'verifSettings') await modal_saveVerifSettings(interaction, parts);
   else if (parts[1] === 'modal' && parts[2] === 'editConfig')    await modal_saveConfig(interaction, parts);
   else if (parts[1] === 'modal' && parts[2] === 'snooze')        await remind_snoozeSubmit(interaction, parts);
+  else if (parts[1] === 'modal' && parts[2] === 'reminderMsg')   await modal_saveReminderMessage(interaction, parts);
 }
 
 // ============================================================
@@ -923,6 +924,8 @@ async function panel_action(interaction, parts) {
   else if (sub === 'stg-invite')     await panel_toggleSetting(interaction, guildId, 'kickInviteEnabled');
   else if (sub === 'stg-dm-buttons') await panel_toggleSetting(interaction, guildId, 'reminderButtonsEnabled', areReminderButtonsEnabled);
   else if (sub === 'stg-edit')       await panel_editSettings(interaction, guildId);
+  else if (sub === 'stg-preview')    await panel_previewReminder(interaction, guildId);
+  else if (sub === 'stg-edit-msg')   await panel_editReminderMessage(interaction, guildId);
   else if (sub === 'stg-mods-role')  await panel_setModsRole(interaction, guildId);
   else if (sub === 'mods-role-sel')  await panel_saveModsRole(interaction, guildId);
   else if (sub === 'timerange')     await panel_timeRange(interaction, guildId);
@@ -1041,7 +1044,7 @@ async function panel_notifyAllUnverified(interaction, guildId) {
         if (row.reminders_snoozed_until && new Date(row.reminders_snoozed_until) > new Date()) { skipped++; continue; }
 
         await discordMember.user.send({
-          embeds: [embeds.buildReminderDMEmbed(guild.name, vs.autoKickEnabled, vs.autoKickHours)],
+          embeds: [embeds.buildReminderDMEmbed(guild.name, vs.autoKickEnabled, vs.autoKickHours, vs)],
           components: areReminderButtonsEnabled(vs) ? [components.buildReminderDMButtons(guildId)] : [],
         });
         await memberRepo.markReminderSent(row.discord_user_id, guildId);
@@ -1160,6 +1163,64 @@ async function panel_editSettings(interaction, guildId) {
   const dbSettings = await settingsRepo.getVerifSettings(guildId).catch(() => null);
   const settings   = dbSettings ?? config?.verificationSettings;
   await interaction.showModal(components.buildVerifSettingsModal(guildId, settings));
+}
+
+/**
+ * Mod ko ephemeral preview dikhata hai — exactly what unverified members get (buttons disabled).
+ */
+function buildReminderPreview(interaction, guildId, settings, note) {
+  const guildName = interaction.guild?.name ?? interaction.client.guilds.cache.get(guildId)?.name ?? 'this server';
+  return {
+    content: note,
+    embeds: [embeds.buildReminderDMEmbed(guildName, settings.autoKickEnabled, settings.autoKickHours, settings)],
+    components: areReminderButtonsEnabled(settings) ? [components.buildReminderDMButtons(guildId, { disabled: true })] : [],
+    flags: MessageFlags.Ephemeral,
+  };
+}
+
+async function panel_previewReminder(interaction, guildId) {
+  const config     = getGuildConfig(guildId);
+  const dbSettings = await settingsRepo.getVerifSettings(guildId).catch(() => null);
+  const settings   = dbSettings ?? config?.verificationSettings ?? {};
+  await interaction.reply(buildReminderPreview(interaction, guildId, settings,
+    '👁️ **Preview** — this is the reminder DM unverified members get. Buttons are disabled here.'));
+}
+
+async function panel_editReminderMessage(interaction, guildId) {
+  const config     = getGuildConfig(guildId);
+  const dbSettings = await settingsRepo.getVerifSettings(guildId).catch(() => null);
+  const settings   = dbSettings ?? config?.verificationSettings ?? {};
+  await interaction.showModal(components.buildReminderMessageModal(guildId, settings, {
+    title:   embeds.DEFAULT_REMINDER_TITLE,
+    message: embeds.DEFAULT_REMINDER_MESSAGE,
+  }));
+}
+
+async function modal_saveReminderMessage(interaction, parts) {
+  const guildId = parts[3];
+
+  if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageRoles) &&
+      !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+    return interaction.reply({ content: 'Mod panel is for moderators only.', flags: MessageFlags.Ephemeral });
+  }
+
+  const title   = interaction.fields.getTextInputValue('reminderTitle').trim();
+  const message = interaction.fields.getTextInputValue('reminderMessage').trim();
+
+  const config     = getGuildConfig(guildId);
+  const dbSettings = await settingsRepo.getVerifSettings(guildId).catch(() => null);
+  const current    = dbSettings ?? config?.verificationSettings ?? {};
+  const updated    = { ...current };
+  // Blank or unchanged default = store nothing, so future default text changes still apply
+  if (title && title !== embeds.DEFAULT_REMINDER_TITLE)       updated.reminderTitle = title;   else delete updated.reminderTitle;
+  if (message && message !== embeds.DEFAULT_REMINDER_MESSAGE) updated.reminderMessage = message; else delete updated.reminderMessage;
+
+  await settingsRepo.saveVerifSettings(guildId, updated);
+  if (config) config.verificationSettings = updated;
+  logger.info(`Reminder message updated by ${interaction.user.tag} in ${guildId}`);
+
+  await interaction.reply(buildReminderPreview(interaction, guildId, updated,
+    '✅ **Reminder message saved.** Here\'s how it looks now:'));
 }
 
 async function modal_saveVerifSettings(interaction, parts) {

@@ -191,7 +191,7 @@ client.once('clientReady', async () => {
               continue;
             }
             await member.user.send({
-              embeds: [embeds.buildReminderDMEmbed(guild.name, vs.autoKickEnabled, vs.autoKickHours)],
+              embeds: [embeds.buildReminderDMEmbed(guild.name, vs.autoKickEnabled, vs.autoKickHours, vs)],
               components: areReminderButtonsEnabled(vs) ? [components.buildReminderDMButtons(guildId)] : [],
             }).catch(() => {});
             if (row.afterSnooze) {
