@@ -9,7 +9,7 @@
 // ============================================================
 
 const { EmbedBuilder } = require('discord.js');
-const { getReminderStopDays } = require('./reminderWindow');
+const { getReminderStopDays, areReminderButtonsEnabled } = require('./reminderWindow');
 
 // ---- Color constants (hex codes) ----
 const COLORS = {
@@ -559,6 +559,9 @@ function buildVerifSettingsEmbed(settings) {
     .setDescription('Configure auto-reminder and auto-kick for unverified members.')
     .addFields(
       { name: '⏰ Reminder DM',       value: reminderStatus },
+      { name: '🔕 Stop Button in DM', value: areReminderButtonsEnabled(s)
+          ? '✅ ON — members can turn off their own reminders'
+          : '❌ OFF' },
       { name: '🚪 Auto-Kick',         value: kickStatus },
       { name: '🔗 Invite Link',        value: `${inviteStatus}\n*(sent on kick and unverified-leave DM)*` },
       { name: '👮 Mods Role',          value: `${modsRoleStatus}\n*(mentioned in unverified-leave DM)*` },

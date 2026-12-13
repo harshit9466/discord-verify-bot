@@ -25,6 +25,7 @@ const {
   TextInputBuilder,
   TextInputStyle,
 } = require('discord.js');
+const { getReminderStopDays, areReminderButtonsEnabled } = require('./reminderWindow');
 
 // ============================================================
 // BUTTONS
@@ -435,7 +436,7 @@ function buildModPanelComponents(guildId) {
 }
 
 /**
- * Verification settings toggle buttons — ephemeral settings panel
+ * Verification settings toggle buttons — ephemeral settings panel (returns an array of rows)
  * customId prefix: verif:panel:stg-{action}:{guildId}
  */
 function buildVerifSettingsComponents(guildId, settings) {
@@ -467,7 +468,31 @@ function buildVerifSettingsComponents(guildId, settings) {
     .setLabel(s.modsRoleId ? '👮 Mods Role: ✅' : '👮 Set Mods Role')
     .setStyle(ButtonStyle.Secondary);
 
-  return new ActionRowBuilder().addComponents(toggleReminder, toggleKick, toggleInvite, editBtn, modsRoleBtn);
+  const buttonsOn = areReminderButtonsEnabled(s);
+  const toggleDmButtons = new ButtonBuilder()
+    .setCustomId(`verif:panel:stg-dm-buttons:${guildId}`)
+    .setLabel(buttonsOn ? '🔕 Stop Button in DM: ON' : '🔕 Stop Button in DM: OFF')
+    .setStyle(buttonsOn ? ButtonStyle.Success : ButtonStyle.Secondary);
+
+  // Discord allows max 5 buttons per row
+  return [
+    new ActionRowBuilder().addComponents(toggleReminder, toggleKick, toggleInvite, editBtn, modsRoleBtn),
+    new ActionRowBuilder().addComponents(toggleDmButtons),
+  ];
+}
+
+/**
+ * Reminder DM ke neeche member ke liye buttons
+ * customId: verif:remind:{action}:{guildId}  (userId = whoever clicks, DM is private)
+ */
+function buildReminderDMButtons(guildId) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`verif:remind:stop:${guildId}`)
+      .setLabel('Stop reminders')
+      .setEmoji('🔕')
+      .setStyle(ButtonStyle.Secondary),
+  );
 }
 
 /**
@@ -504,7 +529,7 @@ function buildVerifSettingsModal(guildId, currentSettings) {
     .setLabel('Stop reminders after how many days? (0=never)')
     .setStyle(TextInputStyle.Short)
     .setPlaceholder('e.g. 7 — counted from when the member joined, 0 = never stop')
-    .setValue(String(s.reminderStopDays ?? 0))
+    .setValue(String(getReminderStopDays(s)))
     .setMinLength(1)
     .setMaxLength(3)
     .setRequired(true);
@@ -729,6 +754,7 @@ module.exports = {
   buildModPanelComponents,
   buildNotifyToggleButton,
   buildVerifSettingsComponents,
+  buildReminderDMButtons,
   buildVerifSettingsModal,
   buildEditMenuButtons,
   buildRoleCategoryPickerMenu,

@@ -95,7 +95,7 @@ const eventRepo    = require('./db/eventRepository');
 const settingsRepo = require('./db/settingsRepository');
 const embeds       = require('./utils/embeds');
 const components   = require('./utils/components');
-const { getReminderStopDays } = require('./utils/reminderWindow');
+const { getReminderStopDays, areReminderButtonsEnabled } = require('./utils/reminderWindow');
 
 client.once('clientReady', async () => {
   // Load persisted settings from DB into in-memory config cache
@@ -187,6 +187,7 @@ client.once('clientReady', async () => {
             }
             await member.user.send({
               embeds: [embeds.buildReminderDMEmbed(guild.name, vs.autoKickEnabled, vs.autoKickHours)],
+              components: areReminderButtonsEnabled(vs) ? [components.buildReminderDMButtons(guildId)] : [],
             }).catch(() => {});
             await memberRepo.markReminderSent(row.discord_user_id, guildId);
             logger.info(`Verification reminder sent to ${row.discord_user_id} in ${guildId}`);

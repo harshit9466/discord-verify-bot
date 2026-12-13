@@ -13,7 +13,7 @@ const eventRepo   = require('../db/eventRepository');
 const modSubRepo    = require('../db/modSubscriberRepository');
 const statsRepo     = require('../db/statsRepository');
 const settingsRepo  = require('../db/settingsRepository');
-const { parseReminderStopDays } = require('../utils/reminderWindow');
+const { parseReminderStopDays, areReminderButtonsEnabled } = require('../utils/reminderWindow');
 
 module.exports = {
   name: 'interactionCreate',
@@ -63,6 +63,7 @@ async function handleButton(interaction, parts) {
   else if (action === 'keepcat') await step_keepCategory(interaction, parts);
   else if (action === 'mod')     await mod_action(interaction, parts);
   else if (action === 'panel')   await panel_action(interaction, parts);
+  else if (action === 'remind')  await remind_action(interaction, parts);
 }
 
 async function handleSelectMenu(interaction, parts) {
@@ -919,6 +920,7 @@ async function panel_action(interaction, parts) {
   else if (sub === 'stg-reminder')   await panel_toggleSetting(interaction, guildId, 'reminderEnabled');
   else if (sub === 'stg-kick')       await panel_toggleSetting(interaction, guildId, 'autoKickEnabled');
   else if (sub === 'stg-invite')     await panel_toggleSetting(interaction, guildId, 'kickInviteEnabled');
+  else if (sub === 'stg-dm-buttons') await panel_toggleSetting(interaction, guildId, 'reminderButtonsEnabled', areReminderButtonsEnabled);
   else if (sub === 'stg-edit')       await panel_editSettings(interaction, guildId);
   else if (sub === 'stg-mods-role')  await panel_setModsRole(interaction, guildId);
   else if (sub === 'mods-role-sel')  await panel_saveModsRole(interaction, guildId);
@@ -1033,9 +1035,12 @@ async function panel_notifyAllUnverified(interaction, guildId) {
           ?? await guild.members.fetch(row.discord_user_id).catch(() => null);
         if (!discordMember) { skipped++; continue; }
         if (pendingRoleId && discordMember.roles.cache.has(pendingRoleId)) { skipped++; continue; }
+        // Member turned off their own reminders from the DM button — respect that here too
+        if (row.reminders_stopped_at) { skipped++; continue; }
 
         await discordMember.user.send({
           embeds: [embeds.buildReminderDMEmbed(guild.name, vs.autoKickEnabled, vs.autoKickHours)],
+          components: areReminderButtonsEnabled(vs) ? [components.buildReminderDMButtons(guildId)] : [],
         });
         await memberRepo.markReminderSent(row.discord_user_id, guildId);
         sent++;
@@ -1050,7 +1055,7 @@ async function panel_notifyAllUnverified(interaction, guildId) {
         `📢 **Notification Complete**`,
         `✅ Sent: **${sent}**`,
         `❌ Failed (DMs closed): **${failed}**`,
-        `⏭️ Skipped (not in server or pending review): **${skipped}**`,
+        `⏭️ Skipped (not in server, pending review or stopped their reminders): **${skipped}**`,
       ].join('\n'),
     });
   } catch (err) {
@@ -1098,22 +1103,23 @@ async function panel_showSettings(interaction, guildId) {
   const settings   = dbSettings ?? config?.verificationSettings ?? {};
   await interaction.reply({
     embeds:     [embeds.buildVerifSettingsEmbed(settings)],
-    components: [components.buildVerifSettingsComponents(guildId, settings)],
+    components: components.buildVerifSettingsComponents(guildId, settings),
     flags:      MessageFlags.Ephemeral,
   });
 }
 
-async function panel_toggleSetting(interaction, guildId, key) {
+// readCurrent: settings whose default is ON (e.g. reminderButtonsEnabled) pass their own reader
+async function panel_toggleSetting(interaction, guildId, key, readCurrent = s => Boolean(s[key])) {
   const config     = getGuildConfig(guildId);
   const dbSettings = await settingsRepo.getVerifSettings(guildId).catch(() => null);
   const current    = dbSettings ?? config?.verificationSettings ?? {};
-  const updated    = { ...current, [key]: !current[key] };
+  const updated    = { ...current, [key]: !readCurrent(current) };
   await settingsRepo.saveVerifSettings(guildId, updated);
   // Keep in-memory cache in sync so scheduled job picks up changes immediately
   if (config) config.verificationSettings = updated;
   await interaction.update({
     embeds:     [embeds.buildVerifSettingsEmbed(updated)],
-    components: [components.buildVerifSettingsComponents(guildId, updated)],
+    components: components.buildVerifSettingsComponents(guildId, updated),
   });
 }
 
@@ -1190,9 +1196,33 @@ async function modal_saveVerifSettings(interaction, parts) {
 
   await interaction.reply({
     embeds:     [embeds.buildVerifSettingsEmbed(updated)],
-    components: [components.buildVerifSettingsComponents(guildId, updated)],
+    components: components.buildVerifSettingsComponents(guildId, updated),
     flags:      MessageFlags.Ephemeral,
   });
+}
+
+// ============================================================
+// REMINDER DM BUTTONS (member side, in DMs)
+// customId: verif:remind:{action}:{guildId}
+// ============================================================
+
+async function remind_action(interaction, parts) {
+  const sub       = parts[2];
+  const guildId   = parts[3];
+  const userId    = interaction.user.id;
+  const guildName = interaction.client.guilds.cache.get(guildId)?.name ?? 'the server';
+
+  if (sub === 'stop') {
+    const stopped = await memberRepo.stopReminders(userId, guildId);
+    if (stopped) {
+      await eventRepo.logEvent(userId, guildId, 'REMINDERS_STOPPED').catch(() => {});
+      logger.info(`Member ${userId} stopped verification reminders in ${guildId}`);
+    }
+    await interaction.update({
+      content: `🔕 Done — you won't get any more verification reminders from **${guildName}**. You can still verify any time from the server's verify channel.`,
+      components: [],
+    });
+  }
 }
 
 // ============================================================
