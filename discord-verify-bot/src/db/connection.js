@@ -91,6 +91,8 @@ async function initDb() {
     await client.query(`
       ALTER TABLE members             ADD COLUMN IF NOT EXISTS reminder_sent_at        TIMESTAMPTZ;
       ALTER TABLE members             ADD COLUMN IF NOT EXISTS reminders_stopped_at    TIMESTAMPTZ;
+      ALTER TABLE members             ADD COLUMN IF NOT EXISTS reminders_snoozed_until TIMESTAMPTZ;
+      ALTER TABLE members             ADD COLUMN IF NOT EXISTS snooze_reminder_sent_at TIMESTAMPTZ;
       ALTER TABLE guild_settings      ADD COLUMN IF NOT EXISTS config_overrides        JSONB NOT NULL DEFAULT '{}';
       ALTER TABLE guild_settings      ADD COLUMN IF NOT EXISTS panel                   JSONB NOT NULL DEFAULT '{}';
       ALTER TABLE verification_states ADD COLUMN IF NOT EXISTS edit_category_queue     JSONB;

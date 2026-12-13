@@ -13,7 +13,7 @@ const eventRepo   = require('../db/eventRepository');
 const modSubRepo    = require('../db/modSubscriberRepository');
 const statsRepo     = require('../db/statsRepository');
 const settingsRepo  = require('../db/settingsRepository');
-const { parseReminderStopDays, areReminderButtonsEnabled } = require('../utils/reminderWindow');
+const { parseReminderStopDays, areReminderButtonsEnabled, parseSnoozeDays } = require('../utils/reminderWindow');
 
 module.exports = {
   name: 'interactionCreate',
@@ -82,6 +82,7 @@ async function handleModalSubmit(interaction, parts) {
   else if (parts[1] === 'mod'   && parts[2] === 'rejectReason')  await mod_rejectReason(interaction, parts);
   else if (parts[1] === 'modal' && parts[2] === 'verifSettings') await modal_saveVerifSettings(interaction, parts);
   else if (parts[1] === 'modal' && parts[2] === 'editConfig')    await modal_saveConfig(interaction, parts);
+  else if (parts[1] === 'modal' && parts[2] === 'snooze')        await remind_snoozeSubmit(interaction, parts);
 }
 
 // ============================================================
@@ -1035,8 +1036,9 @@ async function panel_notifyAllUnverified(interaction, guildId) {
           ?? await guild.members.fetch(row.discord_user_id).catch(() => null);
         if (!discordMember) { skipped++; continue; }
         if (pendingRoleId && discordMember.roles.cache.has(pendingRoleId)) { skipped++; continue; }
-        // Member turned off their own reminders from the DM button — respect that here too
+        // Member stopped or snoozed their own reminders from the DM buttons — respect that here too
         if (row.reminders_stopped_at) { skipped++; continue; }
+        if (row.reminders_snoozed_until && new Date(row.reminders_snoozed_until) > new Date()) { skipped++; continue; }
 
         await discordMember.user.send({
           embeds: [embeds.buildReminderDMEmbed(guild.name, vs.autoKickEnabled, vs.autoKickHours)],
@@ -1055,7 +1057,7 @@ async function panel_notifyAllUnverified(interaction, guildId) {
         `📢 **Notification Complete**`,
         `✅ Sent: **${sent}**`,
         `❌ Failed (DMs closed): **${failed}**`,
-        `⏭️ Skipped (not in server, pending review or stopped their reminders): **${skipped}**`,
+        `⏭️ Skipped (not in server, pending review, or stopped/snoozed their reminders): **${skipped}**`,
       ].join('\n'),
     });
   } catch (err) {
@@ -1223,6 +1225,47 @@ async function remind_action(interaction, parts) {
       components: [],
     });
   }
+  else if (sub === 'snooze') {
+    await remind_applySnooze(interaction, guildId, parts[4], guildName);
+  }
+  else if (sub === 'snoozecustom') {
+    await interaction.showModal(components.buildSnoozeModal(guildId));
+  }
+}
+
+async function remind_snoozeSubmit(interaction, parts) {
+  const guildId   = parts[3];
+  const guildName = interaction.client.guilds.cache.get(guildId)?.name ?? 'the server';
+  await remind_applySnooze(interaction, guildId, interaction.fields.getTextInputValue('days'), guildName);
+}
+
+async function remind_applySnooze(interaction, guildId, rawDays, guildName) {
+  const userId = interaction.user.id;
+  const parsed = parseSnoozeDays(rawDays);
+  if (parsed.error) {
+    return interaction.reply({ content: `❌ ${parsed.error}`, flags: MessageFlags.Ephemeral });
+  }
+
+  const until = await memberRepo.snoozeReminders(userId, guildId, parsed.value);
+  // Modal submits from a DM button can update that DM; anything else gets a reply
+  const respond = payload => (interaction.isButton() || interaction.isFromMessage?.())
+    ? interaction.update(payload)
+    : interaction.reply(payload);
+
+  if (!until) {
+    return respond({
+      content: `You're not getting verification reminders from **${guildName}** anymore, so there's nothing to snooze.`,
+      components: [],
+    });
+  }
+
+  await eventRepo.logEvent(userId, guildId, 'REMINDERS_SNOOZED', { notes: `${parsed.value} day(s)` }).catch(() => {});
+  logger.info(`Member ${userId} snoozed verification reminders in ${guildId} for ${parsed.value} day(s)`);
+  const ts = Math.floor(new Date(until).getTime() / 1000);
+  await respond({
+    content: `😴 Snoozed — no reminders from **${guildName}** for **${parsed.value} day${parsed.value === 1 ? '' : 's'}**. You'll get one last reminder <t:${ts}:R> (<t:${ts}:f>). You can still verify any time.`,
+    components: [],
+  });
 }
 
 // ============================================================

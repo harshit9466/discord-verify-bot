@@ -20,6 +20,8 @@ async function upsertMemberOnJoin(discordUserId, guildId, username, joinedAt = n
       rejoin_count        = members.rejoin_count + 1,
       reminder_sent_at    = NULL,
       reminders_stopped_at = NULL,
+      reminders_snoozed_until = NULL,
+      snooze_reminder_sent_at = NULL,
       verification_status = CASE
         WHEN members.verification_status IN ('TIMED_OUT', 'LEFT_UNVERIFIED') THEN 'PENDING'
         ELSE members.verification_status
@@ -73,7 +75,8 @@ async function updateMemberStatus(discordUserId, guildId, status) {
 
 // reminderStopDays: 0 = no limit. Otherwise members whose latest join is older
 // than this many days are skipped (window restarts if they leave and rejoin).
-// Members who tapped "Stop reminders" are always skipped.
+// Members who tapped "Stop reminders" or "Snooze" are skipped here
+// (snoozed members get their one reminder from getMembersNeedingSnoozeReminder).
 async function getMembersNeedingReminder(guildId, reminderHours, reminderStopDays = 0) {
   const { rows } = await pool.query(`
     SELECT discord_user_id FROM members
@@ -82,6 +85,7 @@ async function getMembersNeedingReminder(guildId, reminderHours, reminderStopDay
       AND first_joined_at < NOW() - ($2 * INTERVAL '1 hour')
       AND (reminder_sent_at IS NULL OR reminder_sent_at < NOW() - ($2 * INTERVAL '1 hour'))
       AND reminders_stopped_at IS NULL
+      AND reminders_snoozed_until IS NULL
       AND ($3::int <= 0 OR COALESCE(last_joined_at, first_joined_at) > NOW() - ($3 * INTERVAL '1 day'))
   `, [guildId, reminderHours, reminderStopDays]);
   return rows;
@@ -89,7 +93,7 @@ async function getMembersNeedingReminder(guildId, reminderHours, reminderStopDay
 
 async function getUnverifiedMembers(guildId) {
   const { rows } = await pool.query(`
-    SELECT discord_user_id, first_joined_at, reminder_sent_at, reminders_stopped_at, verification_status
+    SELECT discord_user_id, first_joined_at, reminder_sent_at, reminders_stopped_at, reminders_snoozed_until, verification_status
     FROM members
     WHERE guild_id = $1
       AND verification_status NOT IN ('VERIFIED', 'TIMED_OUT', 'REJECTED', 'LEFT_UNVERIFIED')
@@ -129,6 +133,46 @@ async function stopReminders(discordUserId, guildId) {
   return rowCount > 0;
 }
 
+/**
+ * Member ne "Snooze" dabaya — reminders pause till snoozed_until, phir ek reminder.
+ * Snoozing again restarts it. Returns false if no row / already stopped.
+ */
+async function snoozeReminders(discordUserId, guildId, days) {
+  const { rows } = await pool.query(
+    `UPDATE members
+     SET reminders_snoozed_until = NOW() + ($3 * INTERVAL '1 day'),
+         snooze_reminder_sent_at = NULL
+     WHERE discord_user_id = $1 AND guild_id = $2 AND reminders_stopped_at IS NULL
+     RETURNING reminders_snoozed_until`,
+    [discordUserId, guildId, days]
+  );
+  return rows[0]?.reminders_snoozed_until ?? null;
+}
+
+/**
+ * Snooze khatam ho gaya, aur unka ek reminder abhi nahi gaya.
+ */
+async function getMembersNeedingSnoozeReminder(guildId) {
+  const { rows } = await pool.query(`
+    SELECT discord_user_id FROM members
+    WHERE guild_id = $1
+      AND verification_status NOT IN ('VERIFIED', 'TIMED_OUT', 'REJECTED', 'LEFT_UNVERIFIED')
+      AND reminders_stopped_at IS NULL
+      AND reminders_snoozed_until IS NOT NULL
+      AND reminders_snoozed_until <= NOW()
+      AND snooze_reminder_sent_at IS NULL
+  `, [guildId]);
+  return rows;
+}
+
+async function markSnoozeReminderSent(discordUserId, guildId) {
+  await pool.query(
+    `UPDATE members SET snooze_reminder_sent_at = NOW(), reminder_sent_at = NOW()
+     WHERE discord_user_id = $1 AND guild_id = $2`,
+    [discordUserId, guildId]
+  );
+}
+
 async function getAllUnverifiedUserIds(guildId) {
   const { rows } = await pool.query(`
     SELECT discord_user_id FROM members
@@ -157,6 +201,9 @@ module.exports = {
   getMembersNeedingKick,
   markReminderSent,
   stopReminders,
+  snoozeReminders,
+  getMembersNeedingSnoozeReminder,
+  markSnoozeReminderSent,
   getVerifiedInOtherGuilds,
   getUnverifiedMembers,
   getAllUnverifiedUserIds,

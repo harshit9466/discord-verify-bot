@@ -9,12 +9,18 @@
 //                 member's latest join
 //
 // verificationSettings.reminderButtonsEnabled:
-//   missing / true = reminder DMs carry the member's "Stop reminders" button
+//   missing / true = reminder DMs carry the member's Stop / Snooze buttons
 //   false          = no buttons on reminder DMs
+//
+// Snooze (member's choice, 1 / 3 / 7 / custom days): reminders pause, then the
+// member gets exactly ONE reminder when the snooze ends — regular reminders
+// and the day limit no longer apply to them (until they rejoin).
 // ============================================================
 
 const DEFAULT_REMINDER_STOP_DAYS = 7;
 const MAX_REMINDER_STOP_DAYS     = 365;
+const SNOOZE_PRESET_DAYS         = [1, 3, 7];
+const MAX_SNOOZE_DAYS            = 90;
 
 /**
  * Saved setting ko safe integer mein convert karta hai.
@@ -53,9 +59,28 @@ function parseReminderStopDays(raw, reminderHours) {
   return { value: days };
 }
 
+/**
+ * Member ke snooze days validate karta hai (button value ya custom modal input).
+ * Returns { value } on success, { error } on failure.
+ */
+function parseSnoozeDays(raw) {
+  const text = String(raw ?? '').trim();
+  if (!/^\d+$/.test(text)) {
+    return { error: `Please enter a whole number of days, from 1 to ${MAX_SNOOZE_DAYS}.` };
+  }
+  const days = parseInt(text, 10);
+  if (days < 1 || days > MAX_SNOOZE_DAYS) {
+    return { error: `Please enter a whole number of days, from 1 to ${MAX_SNOOZE_DAYS}.` };
+  }
+  return { value: days };
+}
+
 module.exports = {
   DEFAULT_REMINDER_STOP_DAYS,
   MAX_REMINDER_STOP_DAYS,
+  SNOOZE_PRESET_DAYS,
+  MAX_SNOOZE_DAYS,
+  parseSnoozeDays,
   getReminderStopDays,
   areReminderButtonsEnabled,
   parseReminderStopDays,

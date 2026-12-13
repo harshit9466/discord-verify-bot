@@ -25,7 +25,7 @@ const {
   TextInputBuilder,
   TextInputStyle,
 } = require('discord.js');
-const { getReminderStopDays, areReminderButtonsEnabled } = require('./reminderWindow');
+const { getReminderStopDays, areReminderButtonsEnabled, SNOOZE_PRESET_DAYS, MAX_SNOOZE_DAYS } = require('./reminderWindow');
 
 // ============================================================
 // BUTTONS
@@ -471,7 +471,7 @@ function buildVerifSettingsComponents(guildId, settings) {
   const buttonsOn = areReminderButtonsEnabled(s);
   const toggleDmButtons = new ButtonBuilder()
     .setCustomId(`verif:panel:stg-dm-buttons:${guildId}`)
-    .setLabel(buttonsOn ? '🔕 Stop Button in DM: ON' : '🔕 Stop Button in DM: OFF')
+    .setLabel(buttonsOn ? '🔕 Stop/Snooze in DM: ON' : '🔕 Stop/Snooze in DM: OFF')
     .setStyle(buttonsOn ? ButtonStyle.Success : ButtonStyle.Secondary);
 
   // Discord allows max 5 buttons per row
@@ -482,17 +482,48 @@ function buildVerifSettingsComponents(guildId, settings) {
 }
 
 /**
- * Reminder DM ke neeche member ke liye buttons
- * customId: verif:remind:{action}:{guildId}  (userId = whoever clicks, DM is private)
+ * Reminder DM ke neeche member ke liye buttons (exactly 5 = one row)
+ * customId: verif:remind:{action}:{guildId}[:{days}]  (userId = whoever clicks, DM is private)
  */
 function buildReminderDMButtons(guildId) {
+  const snoozeButtons = SNOOZE_PRESET_DAYS.map(days =>
+    new ButtonBuilder()
+      .setCustomId(`verif:remind:snooze:${guildId}:${days}`)
+      .setLabel(`Snooze ${days} day${days === 1 ? '' : 's'}`)
+      .setEmoji('😴')
+      .setStyle(ButtonStyle.Secondary),
+  );
   return new ActionRowBuilder().addComponents(
+    ...snoozeButtons,
+    new ButtonBuilder()
+      .setCustomId(`verif:remind:snoozecustom:${guildId}`)
+      .setLabel('Snooze custom…')
+      .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`verif:remind:stop:${guildId}`)
       .setLabel('Stop reminders')
       .setEmoji('🔕')
-      .setStyle(ButtonStyle.Secondary),
+      .setStyle(ButtonStyle.Danger),
   );
+}
+
+/**
+ * Custom snooze modal — member apne days type karta hai
+ * customId: verif:modal:snooze:{guildId}
+ */
+function buildSnoozeModal(guildId) {
+  const days = new TextInputBuilder()
+    .setCustomId('days')
+    .setLabel(`Snooze reminders for how many days? (1-${MAX_SNOOZE_DAYS})`)
+    .setStyle(TextInputStyle.Short)
+    .setPlaceholder('e.g. 10')
+    .setMinLength(1)
+    .setMaxLength(2)
+    .setRequired(true);
+  return new ModalBuilder()
+    .setCustomId(`verif:modal:snooze:${guildId}`)
+    .setTitle('Snooze reminders')
+    .addComponents(new ActionRowBuilder().addComponents(days));
 }
 
 /**
@@ -755,6 +786,7 @@ module.exports = {
   buildNotifyToggleButton,
   buildVerifSettingsComponents,
   buildReminderDMButtons,
+  buildSnoozeModal,
   buildVerifSettingsModal,
   buildEditMenuButtons,
   buildRoleCategoryPickerMenu,

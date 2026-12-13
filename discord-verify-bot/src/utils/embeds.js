@@ -559,8 +559,8 @@ function buildVerifSettingsEmbed(settings) {
     .setDescription('Configure auto-reminder and auto-kick for unverified members.')
     .addFields(
       { name: '⏰ Reminder DM',       value: reminderStatus },
-      { name: '🔕 Stop Button in DM', value: areReminderButtonsEnabled(s)
-          ? '✅ ON — members can turn off their own reminders'
+      { name: '🔕 Stop / Snooze in DM', value: areReminderButtonsEnabled(s)
+          ? '✅ ON — members can stop their reminders, or snooze them (1, 3, 7 or custom days) and get one more reminder after'
           : '❌ OFF' },
       { name: '🚪 Auto-Kick',         value: kickStatus },
       { name: '🔗 Invite Link',        value: `${inviteStatus}\n*(sent on kick and unverified-leave DM)*` },
