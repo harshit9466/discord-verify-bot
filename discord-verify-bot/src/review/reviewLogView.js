@@ -125,6 +125,12 @@ function selectRow(customId, placeholder, options) {
   );
 }
 
+// Clip the name, not the count: "(12)" is the part mods use to pick a moderator
+function modOptionLabel(m) {
+  const suffix = m.count > 0 ? ` (${m.count})` : '';
+  return clip(m.label, 100 - suffix.length) + suffix;
+}
+
 function option(value, label, selected) {
   return new StringSelectMenuOptionBuilder().setValue(String(value)).setLabel(label).setDefault(Boolean(selected));
 }
@@ -171,7 +177,7 @@ function buildListComponents(sid, view, result, filters, modOptions = []) {
       `verif:rl:mod:${sid}`,
       view === 'rejected' ? 'Rejected by…' : 'Approved by…',
       [option('any', 'Any moderator', !filters.modId),
-       ...mods.slice(0, 24).map(m => option(m.id, clip(m.count > 0 ? `${m.label} (${m.count})` : m.label, 100), filters.modId === m.id))],
+       ...mods.slice(0, 24).map(m => option(m.id, modOptionLabel(m), filters.modId === m.id))],
     ));
   }
 

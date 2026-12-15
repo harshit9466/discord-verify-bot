@@ -20,6 +20,7 @@ const { createSession, getSession, emptyFilters } = require('./reviewLogSession'
 const EPHEMERAL = MessageFlags.Ephemeral;
 const SNOWFLAKE = /^\d{17,20}$/;
 const DAY_MS    = 86400000;
+const MEMBER_LOOKUP_TIMEOUT_MS = 5000;
 
 const SEARCH = {
   rejected: reviewRepo.searchRejected,
@@ -90,6 +91,25 @@ function effectiveFilters(f) {
 
 // ---------------------------------------------------------------- rendering
 
+// The DB only knows moderator ids (and a tag for rejections made after archiving started — rows
+// imported from old events have none), while names live in Discord. Members missing from the cache
+// are looked up in ONE batched fetch; anyone who has since left the server falls back to their user
+// profile. A bare id is the last resort.
+async function labelModerators(guild, mods) {
+  const missing = mods.filter(m => !guild?.members.cache.has(m.id)).map(m => m.id);
+  if (guild && missing.length > 0) {
+    await guild.members.fetch({ user: missing, time: MEMBER_LOOKUP_TIMEOUT_MS }).catch(() => {});
+  }
+
+  return Promise.all(mods.map(async (m) => {
+    const member = guild?.members.cache.get(m.id);
+    if (member) return { id: m.id, count: m.count, label: member.displayName };
+
+    const user = m.tag ? null : await guild?.client?.users.fetch(m.id).catch(() => null);
+    return { id: m.id, count: m.count, label: m.tag ?? user?.globalName ?? user?.username ?? m.id };
+  }));
+}
+
 async function renderResults(session, guild) {
   const result = await SEARCH[session.view](session.guildId, effectiveFilters(session.filters), session.page);
   session.page = result.page;
@@ -97,11 +117,7 @@ async function renderResults(session, guild) {
   const mods = session.view === 'any'
     ? []
     : await reviewRepo.getModeratorOptions(session.guildId, session.view).catch(() => []);
-  const modOptions = mods.map(m => ({
-    id:    m.id,
-    count: m.count,
-    label: guild?.members.cache.get(m.id)?.displayName ?? m.tag ?? m.id,
-  }));
+  const modOptions = await labelModerators(guild, mods);
 
   return {
     embeds:     [view.buildListEmbed(session.view, result, session.filters)],
@@ -363,4 +379,4 @@ async function showApprovedSubmission(interaction, guildId, userId) {
   });
 }
 
-module.exports = { cmd_member, cmd_reviewLog, panel_openLauncher, handleButton, handleSelect, handleModal };
+module.exports = { cmd_member, cmd_reviewLog, panel_openLauncher, handleButton, handleSelect, handleModal, labelModerators };
