@@ -459,6 +459,11 @@ function buildModPanelComponents(guildId) {
       .setCustomId(`verif:panel:fix-desync:${guildId}`)
       .setLabel('🔧 Fix Desynced Verified')
       .setStyle(ButtonStyle.Secondary),
+    // Appended last so the positions of the existing bulk-action buttons don't shift under mods' muscle memory
+    new ButtonBuilder()
+      .setCustomId(`verif:panel:search:${guildId}`)
+      .setLabel('🔎 Search')
+      .setStyle(ButtonStyle.Primary),
   );
 
   const row3 = new ActionRowBuilder().addComponents(

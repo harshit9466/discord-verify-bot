@@ -14,6 +14,8 @@ const modSubRepo    = require('../db/modSubscriberRepository');
 const statsRepo     = require('../db/statsRepository');
 const settingsRepo  = require('../db/settingsRepository');
 const rejectionRepo = require('../db/rejectionRepository');
+const reviewLog     = require('../review/reviewLogHandlers');
+const { isModerator } = require('../utils/permissions');
 
 const MAX_RETENTION_DAYS = 3650;
 
@@ -65,6 +67,7 @@ async function handleButton(interaction, parts) {
   else if (action === 'keepcat') await step_keepCategory(interaction, parts);
   else if (action === 'mod')     await mod_action(interaction, parts);
   else if (action === 'panel')   await panel_action(interaction, parts);
+  else if (action === 'rl')      await reviewLog.handleButton(interaction, parts);
 }
 
 async function handleSelectMenu(interaction, parts) {
@@ -72,6 +75,7 @@ async function handleSelectMenu(interaction, parts) {
   else if (parts[1] === 'editrolespick') await step_editRolesPick(interaction, parts);
   else if (parts[1] === 'panel')         await panel_action(interaction, parts);
   else if (parts[1] === 'mod' && parts[2] === 'histview') await mod_historyView(interaction, parts);
+  else if (parts[1] === 'rl')            await reviewLog.handleSelect(interaction, parts);
 }
 
 async function handleRoleSelectMenu(interaction, parts) {
@@ -84,6 +88,7 @@ async function handleModalSubmit(interaction, parts) {
   else if (parts[1] === 'mod'   && parts[2] === 'rejectReason')  await mod_rejectReason(interaction, parts);
   else if (parts[1] === 'modal' && parts[2] === 'verifSettings') await modal_saveVerifSettings(interaction, parts);
   else if (parts[1] === 'modal' && parts[2] === 'editConfig')    await modal_saveConfig(interaction, parts);
+  else if (parts[1] === 'rl')                                    await reviewLog.handleModal(interaction, parts);
 }
 
 // ============================================================
@@ -856,13 +861,6 @@ async function mod_rejectReason(interaction, parts) {
 // REJECTION HISTORY — rejected log card + mod history viewer
 // ============================================================
 
-function isModerator(interaction) {
-  return Boolean(
-    interaction.memberPermissions?.has(PermissionFlagsBits.ManageRoles) ||
-    interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)
-  );
-}
-
 // A queue card is stale when the member's live submission is no longer the one this card shows.
 // No active state is only conclusive when the members table says the request was already settled —
 // older queue cards can predate verification_states and must stay actionable.
@@ -1070,6 +1068,7 @@ async function panel_action(interaction, parts) {
   else if (sub === 'notifyall')     await panel_notifyAllUnverified(interaction, guildId);
   else if (sub === 'cleanupleft')   await cmd_cleanupLeft(interaction, guildId);
   else if (sub === 'fix-desync')    await panel_fixDesync(interaction, guildId);
+  else if (sub === 'search')        await reviewLog.panel_openLauncher(interaction, guildId);
 }
 
 async function panel_refresh(interaction, guildId) {
@@ -1358,6 +1357,8 @@ async function handleSlashCommand(interaction) {
   else if (cmd === 'reload-config')   await cmd_reloadConfig(interaction);
   else if (cmd === 'cleanup-left')    await cmd_cleanupLeft(interaction, interaction.guildId);
   else if (cmd === 'verify-me')       await cmd_verifyMe(interaction);
+  else if (cmd === 'member')          await reviewLog.cmd_member(interaction);
+  else if (cmd === 'review-log')      await reviewLog.cmd_reviewLog(interaction);
   else await interaction.reply({ content: 'Unknown command: /' + cmd, flags: MessageFlags.Ephemeral });
 }
 
