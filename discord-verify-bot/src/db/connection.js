@@ -119,6 +119,10 @@ async function initDb() {
       CREATE INDEX IF NOT EXISTS idx_rejections_at   ON verification_rejections(guild_id, rejected_at);
     `);
 
+    await client.query(`
+      ALTER TABLE verification_rejections ADD COLUMN IF NOT EXISTS reminded_at TIMESTAMPTZ;
+    `);
+
     // Never fatal: a failed backfill must not stop the bot from starting
     await backfillRejectionsFromEvents(client).catch(err =>
       logger.warn('Rejection history backfill skipped: ' + err.message)

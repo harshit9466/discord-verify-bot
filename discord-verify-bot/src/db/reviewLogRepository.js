@@ -87,6 +87,7 @@ async function searchRejected(guildId, f, page = 0) {
   if (f.userId) where.push(`r.discord_user_id = ${add(f.userId)}`);
   if (f.modId)  where.push(`r.rejected_by = ${add(f.modId)}`);
   if (f.reason) where.push(`r.reason ILIKE ${add('%' + escapeLike(f.reason) + '%')}`);
+  if (f.reasonCode) where.push(`r.reason_code = ${add(f.reasonCode)}`);
   if (f.from)   where.push(`r.rejected_at >= ${add(f.from)}`);
   if (f.to)     where.push(`r.rejected_at < ${add(f.to)}`);
 
@@ -310,6 +311,37 @@ async function getMemberEvents(guildId, userId) {
   }));
 }
 
+/**
+ * Signals worth a mod's attention on a queue card. Everything here already sits in the DB:
+ * rejoins and join-time names (members), timeout kicks (events) and rejections in OTHER servers.
+ */
+async function getRiskSignals(guildId, userId) {
+  const [own, elsewhere] = await Promise.all([
+    pool.query(`
+      SELECT mem.rejoin_count, mem.username_history,
+             (SELECT COUNT(*)::int FROM events e
+              WHERE e.guild_id = $1 AND e.discord_user_id = $2 AND e.event_type = 'KICKED') AS kicks
+      FROM members mem
+      WHERE mem.guild_id = $1 AND mem.discord_user_id = $2
+    `, [guildId, userId]),
+    pool.query(`
+      SELECT guild_id, COUNT(*)::int AS cnt
+      FROM verification_rejections
+      WHERE discord_user_id = $2 AND guild_id <> $1
+      GROUP BY guild_id
+      ORDER BY cnt DESC
+    `, [guildId, userId]),
+  ]);
+
+  const row = own.rows[0];
+  return {
+    rejoins:           row?.rejoin_count ?? 0,
+    kicks:             row?.kicks ?? 0,
+    usernames:         row?.username_history ?? [],
+    rejectedElsewhere: elsewhere.rows.map(r => ({ guildId: r.guild_id, count: r.cnt })),
+  };
+}
+
 module.exports = {
   PAGE_SIZE,
   SCAN_CAP,
@@ -318,4 +350,5 @@ module.exports = {
   searchMembers,
   getModeratorOptions,
   getMemberEvents,
+  getRiskSignals,
 };
