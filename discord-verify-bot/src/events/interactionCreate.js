@@ -306,10 +306,38 @@ async function step_edit(interaction, parts) {
       components: components.buildEditMenuButtons(guildId, userId, config),
     });
 
-  } else if (sub === 'submit') {
+  } else if (sub === 'submit' || sub === 'submitanyway') {
+    // Resubmitting exactly what was rejected almost always gets rejected again — say so before it goes in
+    const unchanged = sub === 'submit' ? await findUnchangedRejection(guildId, userId, state, config) : null;
+    if (unchanged) {
+      return interaction.update({
+        embeds:     [embeds.buildNoChangeWarningEmbed(unchanged)],
+        components: [components.buildNoChangeWarningButtons(guildId, userId)],
+      });
+    }
+
     const updatedState = await updateState(guildId, userId, { step: STEPS.PENDING });
     await interaction.update({ embeds: [embeds.buildPendingEmbed()], components: [] });
     await postToModQueue(interaction, guildId, userId, updatedState);
+  }
+}
+
+// The member's latest rejection, but only when their answers still match it exactly.
+// This is a courtesy nudge, so any failure here must never stand between a member and Submit.
+async function findUnchangedRejection(guildId, userId, state, config) {
+  try {
+    const rejection = await findPrefillSource(guildId, userId);
+    if (!rejection) return null;
+
+    const changes = embeds.diffSubmissions(rejection.submission, {
+      intro:             state.intro,
+      contentPreference: state.contentPreference,
+      selectedRoles:     state.selectedRoles,
+    }, config);
+    return changes.length === 0 ? rejection : null;
+  } catch (err) {
+    logger.warn(`No-change check skipped for ${userId}: ${err.message}`);
+    return null;
   }
 }
 

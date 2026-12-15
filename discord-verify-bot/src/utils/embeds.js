@@ -317,6 +317,21 @@ function buildRejectedEmbed(reason, { prefill = false } = {}) {
 }
 
 /**
+ * Shown when a rejected member presses Submit without having changed anything since the rejection
+ */
+function buildNoChangeWarningEmbed(rejection) {
+  return new EmbedBuilder()
+    .setColor(COLORS.YELLOW)
+    .setTitle('⚠️ Nothing has changed yet')
+    .setDescription(
+      `Your answers are exactly what was rejected <t:${rejectionUnix(rejection)}:R>.\n` +
+      `**Reason:** ${clip(rejection.reason, 600)}\n\n` +
+      `Moderators will most likely reject it again. Go back and fix what the reason points to — ` +
+      `or submit anyway if you believe your answers were fine as they are.`
+    );
+}
+
+/**
  * Shown above a member's pre-filled answers when they come back after a rejection
  */
 function buildPrefillNoticeEmbed(rejection, { rulesFirst = false } = {}) {
@@ -973,6 +988,8 @@ module.exports = {
   addSubmissionFields,
   buildRejectionReminderEmbed,
   buildPrefillNoticeEmbed,
+  buildNoChangeWarningEmbed,
+  diffSubmissions,
   clip,
   buildModPanelEmbed,
   buildRejectionStatsEmbed,

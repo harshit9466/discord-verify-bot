@@ -721,6 +721,22 @@ function buildRoleCategoryPickerMenu(config, guildId, userId) {
 /**
  * "← Back to Edit Menu" button — content pref selection ke baad wapas jaane ke liye
  */
+/**
+ * Under the "nothing has changed" warning: back to the edit menu (existing `back` action) or send as-is
+ */
+function buildNoChangeWarningButtons(guildId, userId) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`verif:edit:back:${guildId}:${userId}`)
+      .setLabel('✏️ Go Back & Edit')
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(`verif:edit:submitanyway:${guildId}:${userId}`)
+      .setLabel('📨 Submit Anyway')
+      .setStyle(ButtonStyle.Secondary),
+  );
+}
+
 function buildEditBackButton(guildId, userId) {
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder()
@@ -817,6 +833,7 @@ module.exports = {
   buildKinksStepButtons,
   buildRejectReasonModal,
   buildRejectPresetModal,
+  buildNoChangeWarningButtons,
   buildRejectionHistorySelect,
   buildModPanelComponents,
   buildNotifyToggleButton,
