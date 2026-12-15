@@ -11,6 +11,7 @@ const {
 } = require('discord.js');
 const { PAGE_SIZE, SCAN_CAP } = require('../db/reviewLogRepository');
 const { clip, addSubmissionFields } = require('../utils/embeds');
+const { getPreset } = require('../utils/rejectionPresets');
 
 const COLORS = { RED: 0xED4245, GREEN: 0x57F287, BLURPLE: 0x5865F2, YELLOW: 0xFEE75C };
 
@@ -45,6 +46,7 @@ function describeFilters(f) {
   if (f.name)          parts.push(`name “${clip(f.name, 30)}”`);
   if (f.modId)         parts.push(`mod <@${f.modId}>`);
   if (f.reason)        parts.push(`reason “${clip(f.reason, 30)}”`);
+  if (f.reasonCode)    parts.push(`preset ${getPreset(f.reasonCode)?.label ?? f.reasonCode}`);
   if (f.period !== 'all' && f.period !== 'custom') parts.push(PERIOD_LABELS[f.period].toLowerCase());
   if (f.from || f.to) {
     const from = f.from ? isoDay(f.from) : '…';

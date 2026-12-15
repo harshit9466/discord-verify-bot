@@ -15,6 +15,7 @@ require('dotenv').config();
 
 const { REST, Routes, SlashCommandBuilder, InteractionContextType, PermissionFlagsBits } = require('discord.js');
 const logger = require('./utils/logger');
+const { REJECTION_PRESETS } = require('./utils/rejectionPresets');
 
 const PERIOD_CHOICES = [
   { name: 'Last 24 hours', value: '1' },
@@ -116,6 +117,8 @@ const commands = [
         'Only rejections made by this mod',
       )
         .addStringOption(o => o.setName('reason').setDescription('Rejection reason contains this text'))
+        .addStringOption(o => o.setName('preset').setDescription('Rejected for this standard reason')
+          .addChoices(...REJECTION_PRESETS.map(p => ({ name: p.label.slice(0, 100), value: p.code }))))
         .addStringOption(o => o.setName('status').setDescription('Where they stand now').addChoices(...REJECTED_STATUS_CHOICES)))
     .addSubcommand(sub =>
       addCommonFilters(

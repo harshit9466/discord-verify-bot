@@ -17,8 +17,13 @@ const rejectionRepo = require('../db/rejectionRepository');
 const reviewLog     = require('../review/reviewLogHandlers');
 const { isModerator } = require('../utils/permissions');
 const { withReviewLock } = require('../db/reviewLock');
+const reviewRepo = require('../db/reviewLogRepository');
+const { getPreset, composeReason } = require('../utils/rejectionPresets');
+const { REMINDER_WINDOW_DAYS } = require('../utils/rejectionReminder');
 
 const MAX_RETENTION_DAYS = 3650;
+const MAX_REMINDER_DAYS  = 90;
+const MIN_OTHER_REASON   = 10;
 
 const STALE_REQUEST_MESSAGE = '⚠️ This request is no longer active — it was already approved or rejected, the member edited and resubmitted, or they left the server.';
 const BUSY_REQUEST_MESSAGE  = '⏳ Another moderator is handling this request right now — check the queue in a moment.';
@@ -629,7 +634,7 @@ async function mod_action(interaction, parts) {
     await interaction.deferUpdate();
     await withModLock(interaction, guildId, userId, () => mod_approve(interaction, guildId, userId, config));
   } else if (subAction === 'reject') {
-    await interaction.showModal(components.buildRejectReasonModal(guildId, userId));
+    await showRejectModal(interaction, guildId, userId);
   } else if (subAction === 'history') {
     await mod_showHistory(interaction, guildId, userId);
   }
@@ -779,7 +784,10 @@ async function mod_approve(interaction, guildId, userId, config) {
 async function mod_rejectReason(interaction, parts) {
   const guildId = parts[3];
   const userId  = parts[4];
-  const reason  = interaction.fields.getTextInputValue('reason').trim();
+
+  const input = readRejectionInput(interaction.fields);
+  if (input.error) return interaction.reply({ content: input.error, flags: MessageFlags.Ephemeral });
+  const { code: reasonCode, reason } = input;
 
   const config = getGuildConfig(guildId);
   if (!config) return interaction.reply({ content: 'Config not found.', flags: MessageFlags.Ephemeral });
@@ -806,6 +814,7 @@ async function mod_rejectReason(interaction, parts) {
     // Archive first so the submission survives even if a later step fails
     const rejection = await rejectionRepo.createRejection(guildId, userId, {
       reason,
+      reasonCode,
       rejectedBy:    interaction.user.id,
       rejectedByTag: interaction.user.tag,
       submission:    state
@@ -873,6 +882,34 @@ async function mod_rejectReason(interaction, parts) {
 // ============================================================
 // REJECTION HISTORY — rejected log card + mod history viewer
 // ============================================================
+
+// Rejecting is a core mod action, so if Discord ever refuses the newer select-in-modal payload we fall
+// back to the plain single-box modal instead of leaving mods unable to reject.
+async function showRejectModal(interaction, guildId, userId) {
+  try {
+    await interaction.showModal(components.buildRejectPresetModal(guildId, userId));
+  } catch (err) {
+    logger.warn('Reject preset modal failed — using the plain reason modal: ' + err.message);
+    await interaction.showModal(components.buildRejectReasonModal(guildId, userId));
+  }
+}
+
+// Reads either modal: preset select + note, or the plain fallback's single reason box
+function readRejectionInput(fields) {
+  if (!fields.fields.has('preset')) {
+    return { code: null, reason: fields.getTextInputValue('reason').trim() };
+  }
+
+  const code   = fields.getStringSelectValues('preset')[0];
+  const note   = fields.getTextInputValue('note').trim();
+  const preset = getPreset(code);
+
+  if (!preset) return { error: '❌ That reason was not recognised — please try rejecting again.' };
+  if (code === 'other' && note.length < MIN_OTHER_REASON) {
+    return { error: `❌ Choosing “Other” needs a message of at least ${MIN_OTHER_REASON} characters — the member sees it. Please try again.` };
+  }
+  return { code, reason: composeReason(code, note) };
+}
 
 // Runs an approve/reject under the per-member lock; the loser is told instead of racing the winner
 async function withModLock(interaction, guildId, userId, fn) {
@@ -1009,12 +1046,16 @@ async function postToModQueue(interaction, guildId, userId, state) {
     const pendingRole = guild.roles.cache.get(config.roles.verificationPendingRoleId);
     if (pendingRole) await member.roles.add(pendingRole).catch(() => {});
 
-    const [otherGuildIds, subscribers, rejections] = await Promise.all([
+    const [otherGuildIds, subscribers, rejections, risk] = await Promise.all([
       memberRepo.getVerifiedInOtherGuilds(userId, guildId).catch(() => []),
       modSubRepo.getEnabledSubscribers(guildId).catch(() => []),
       rejectionRepo.getRejectionsForMember(guildId, userId).catch(err => {
         logger.warn('Could not load rejection history for ' + userId + ': ' + err.message);
         return [];
+      }),
+      reviewRepo.getRiskSignals(guildId, userId).catch(err => {
+        logger.warn('Could not load risk signals for ' + userId + ': ' + err.message);
+        return null;
       }),
     ]);
 
@@ -1023,13 +1064,18 @@ async function postToModQueue(interaction, guildId, userId, state) {
       .map(gid => getGuildConfig(gid)?.guildName)
       .filter(Boolean);
 
+    const crossRejected = (risk?.rejectedElsewhere ?? []).map(r => ({
+      name:  getGuildConfig(r.guildId)?.guildName ?? 'another server',
+      count: r.count,
+    }));
+
     // Ping subscribed mods
     const mentions = subscribers.map(s => `<@${s.discord_user_id}>`).join(' ');
 
     // The card must always reach the queue, so a history-rendering bug falls back to the plain card
     let queueEmbed;
     try {
-      queueEmbed = embeds.buildModQueueEmbed(member, state, config, crossVerifiedIn, rejections);
+      queueEmbed = embeds.buildModQueueEmbed(member, state, config, crossVerifiedIn, rejections, { risk, crossRejected });
     } catch (err) {
       logger.error('Mod queue card with rejection history failed — posting without it:', { error: err.message });
       queueEmbed = embeds.buildModQueueEmbed(member, state, config, crossVerifiedIn);
@@ -1343,6 +1389,15 @@ async function modal_saveVerifSettings(interaction, parts) {
     });
   }
 
+  const reminderRaw  = interaction.fields.getTextInputValue('rejectionReminderDays').trim();
+  const reminderDays = /^\d{1,2}$/.test(reminderRaw) ? parseInt(reminderRaw, 10) : NaN;
+  if (isNaN(reminderDays) || reminderDays > MAX_REMINDER_DAYS) {
+    return interaction.reply({
+      content: `❌ Invalid reminder — enter whole days between 0 (off) and ${MAX_REMINDER_DAYS}.`,
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
   const config     = getGuildConfig(guildId);
   const dbSettings = await settingsRepo.getVerifSettings(guildId).catch(() => null);
   const current    = dbSettings ?? config?.verificationSettings ?? {};
@@ -1352,15 +1407,21 @@ async function modal_saveVerifSettings(interaction, parts) {
     autoKickHours:  autoKickHoursRaw,
     kickInviteLink: inviteLink,
     rejectionRetentionDays: retentionDays,
+    rejectionReminderDays:  reminderDays,
   };
   await settingsRepo.saveVerifSettings(guildId, updated);
   if (config) config.verificationSettings = updated;
 
-  const retentionChanged = (current.rejectionRetentionDays ?? 0) !== retentionDays;
+  const warnings = [];
+  if ((current.rejectionRetentionDays ?? 0) !== retentionDays && retentionDays > 0) {
+    warnings.push(`⚠️ Rejected submissions older than **${retentionDays} days** will be permanently deleted at the next sweep (within 30 minutes), including their rejected-log copies.`);
+  }
+  if ((current.rejectionReminderDays ?? 0) !== reminderDays && reminderDays > 0) {
+    warnings.push(`📬 Members rejected **${reminderDays}–${reminderDays + REMINDER_WINDOW_DAYS} days** ago who still haven't resubmitted will get one reminder DM from the next sweep (up to 25 per 30 minutes).`);
+  }
+
   await interaction.reply({
-    content: retentionChanged && retentionDays > 0
-      ? `⚠️ Rejected submissions older than **${retentionDays} days** will be permanently deleted at the next sweep (within 30 minutes), including their rejected-log copies.`
-      : undefined,
+    content: warnings.length > 0 ? warnings.join('\n') : undefined,
     embeds:     [embeds.buildVerifSettingsEmbed(updated)],
     components: [components.buildVerifSettingsComponents(guildId, updated)],
     flags:      MessageFlags.Ephemeral,

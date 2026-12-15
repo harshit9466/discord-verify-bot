@@ -9,6 +9,7 @@
 // ============================================================
 
 const { EmbedBuilder } = require('discord.js');
+const { getPreset } = require('./rejectionPresets');
 
 // ---- Color constants (hex codes) ----
 const COLORS = {
@@ -56,10 +57,26 @@ function embedTextLength(embed) {
 // context must never push the whole embed over Discord's limit and lose the mod queue card.
 function addFieldWithinBudget(embed, name, value, index) {
   const room = EMBED_TEXT_BUDGET - embedTextLength(embed) - name.length;
-  if (room < 40) return;
+  if (room < 40) return false;
   const field = { name, value: clip(value, Math.min(FIELD_MAX, room)) };
   if (index === undefined) embed.addFields(field);
   else embed.spliceFields(index, 0, field);
+  return true;
+}
+
+// Lines for the queue card's risk field, or null when nothing is worth flagging.
+// `crossRejected`: [{ name, count }] — rejections in the operator's other servers.
+function buildRiskLines(risk, crossRejected = []) {
+  const lines = [];
+  if (risk?.rejoins > 0) lines.push(`↩️ Rejoined **${risk.rejoins}** time${risk.rejoins > 1 ? 's' : ''}`);
+  if (risk?.kicks > 0)   lines.push(`🚪 Auto-kicked **${risk.kicks}**× for not verifying in time`);
+  if (risk?.usernames?.length > 1) {
+    lines.push(`🏷️ **${risk.usernames.length}** names seen at join: ${risk.usernames.slice(-4).map(n => `\`${n}\``).join(', ')}`);
+  }
+  if (crossRejected.length > 0) {
+    lines.push(`🌐 Rejected in: ${crossRejected.map(c => `${c.name} (${c.count}×)`).join(', ')}`);
+  }
+  return lines.length > 0 ? lines.join('\n') : null;
 }
 
 function buildRoleLines(selectedRoles, config) {
@@ -130,6 +147,12 @@ function rejectedByLabel(rejection) {
 function archiveMarker(rejection) {
   if (rejection.submission) return '📦';
   return rejection.purgedAt ? '🗑️' : '❔';
+}
+
+// "other" has no label of its own — the mod's text is the whole reason
+function reasonWithPreset(rejection) {
+  const preset = rejection.reasonCode && rejection.reasonCode !== 'other' ? getPreset(rejection.reasonCode) : null;
+  return preset ? `**${preset.label}**\n${rejection.reason}` : rejection.reason;
 }
 
 function describeLastRejection(rejection) {
@@ -290,9 +313,26 @@ function buildRejectedEmbed(reason) {
 }
 
 /**
+ * Reminder DM for a member who was rejected and has not resubmitted
+ */
+function buildRejectionReminderEmbed(guildName, reason, rejectedAt) {
+  return new EmbedBuilder()
+    .setColor(COLORS.ORANGE)
+    .setTitle('📬 Your verification is still waiting')
+    .setDescription(
+      `Your introduction in **${guildName}** was reviewed <t:${Math.floor(rejectedAt.getTime() / 1000)}:R> ` +
+      `and needs a few changes.\n\n` +
+      `**Reason:** ${clip(reason, 800)}\n\n` +
+      `You can still fix it — head back to the server, click **🔐 Start Verification** in the verify channel ` +
+      `and resubmit with those changes.`
+    )
+    .setTimestamp();
+}
+
+/**
  * Mod queue card — mods ko dikhai deta hai (formatted info + Approve/Reject buttons)
  */
-function buildModQueueEmbed(member, state, config, crossVerifiedIn = [], rejections = []) {
+function buildModQueueEmbed(member, state, config, crossVerifiedIn = [], rejections = [], extras = {}) {
   const { intro, contentPreference, selectedRoles } = state;
   const roleLines = buildRoleLines(selectedRoles, config);
 
@@ -368,8 +408,13 @@ function buildModQueueEmbed(member, state, config, crossVerifiedIn = [], rejecti
     );
   }
 
+  // Risk signals sit right under the rejection banner (or the profile block); the older rejection list follows
+  let anchor = lastRejection ? 5 : 4;
+  const riskLines = buildRiskLines(extras.risk, extras.crossRejected);
+  if (riskLines && addFieldWithinBudget(embed, '🚩 Risk Signals', riskLines, anchor)) anchor += 1;
+
   if (rejectedBefore >= 2) {
-    addFieldWithinBudget(embed, '📜 Earlier Rejections', describeRejectionList(rejections.slice(0, -1)), 5);
+    addFieldWithinBudget(embed, '📜 Earlier Rejections', describeRejectionList(rejections.slice(0, -1)), anchor);
   }
 
   if (crossVerifiedIn.length > 0) {
@@ -572,7 +617,7 @@ function buildRejectionDetailEmbed(rejection, config, { user = null } = {}) {
     .addFields(
       { name: '👤 User',        value: `${user ? `${user.tag}\n` : ''}<@${rejection.userId}>\nID: \`${rejection.userId}\``, inline: true },
       { name: '👮 Rejected By', value: rejectedByLabel(rejection), inline: true },
-      { name: '📝 Reason',      value: clip(rejection.reason, FIELD_MAX) },
+      { name: '📝 Reason',      value: clip(reasonWithPreset(rejection), FIELD_MAX) },
     );
 
   if (user) {
@@ -705,6 +750,7 @@ function buildModPanelEmbed(stats, subscriberCount, days = 7) {
       { name: '⏳ Pending Review',   value: `**${stats.totalPendingReview}**`,  inline: true },
       { name: '🚪 Left Unverified',  value: `**${stats.totalLeftUnverified}**`, inline: true },
       // Row 4
+      { name: '❌ Awaiting Resubmission', value: `**${stats.totalAwaitingResubmission ?? 0}**`, inline: true },
       { name: '🔔 Subscribed Mods',  value: `**${subscriberCount}**`,           inline: true },
     )
     .setFooter({ text: 'Last refreshed' })
@@ -778,6 +824,10 @@ function buildVerifSettingsEmbed(settings) {
   const retentionStatus = retentionDays > 0
     ? `🗑️ Deleted **${retentionDays} days** after rejection — the saved submission *and* its rejected-log copy.\n*Reason, mod and date are kept.*`
     : '♾️ **Indefinite** — rejected submissions are kept (encrypted in the database).';
+  const reminderDays = s.rejectionReminderDays ?? 0;
+  const reminderStatus2 = reminderDays > 0
+    ? `✅ ON — one DM, **${reminderDays} days** after a rejection if they still haven't resubmitted.`
+    : '❌ OFF';
 
   return new EmbedBuilder()
     .setColor(COLORS.BLURPLE)
@@ -789,6 +839,7 @@ function buildVerifSettingsEmbed(settings) {
       { name: '🔗 Invite Link',        value: `${inviteStatus}\n*(sent on kick and unverified-leave DM)*` },
       { name: '👮 Mods Role',          value: `${modsRoleStatus}\n*(mentioned in unverified-leave DM)*` },
       { name: '🗃️ Rejected Submissions', value: retentionStatus },
+      { name: '📬 Rejected-Member Reminder', value: `${reminderStatus2}\n*(only members still in the server whose last rejection is unresolved)*` },
     )
     .setFooter({ text: 'Toggle buttons to turn on/off · Edit Hours & Link to change values' });
 }
@@ -898,6 +949,7 @@ module.exports = {
   buildRejectionDetailEmbed,
   buildRejectionHistoryEmbed,
   addSubmissionFields,
+  buildRejectionReminderEmbed,
   clip,
   buildModPanelEmbed,
   buildRejectionStatsEmbed,

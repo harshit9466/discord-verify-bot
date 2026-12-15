@@ -85,6 +85,7 @@ const settingsRepo = require('./db/settingsRepository');
 const embeds       = require('./utils/embeds');
 const components   = require('./utils/components');
 const { purgeExpiredRejections } = require('./utils/rejectionPurge');
+const { sendRejectionReminders } = require('./utils/rejectionReminder');
 
 client.once('clientReady', async () => {
   // Load persisted settings from DB into in-memory config cache
@@ -208,6 +209,13 @@ client.once('clientReady', async () => {
             logger.error(`Auto-kick failed for ${row.discord_user_id}:`, { error: err.message });
           }
         }
+      }
+
+      // One-time nudge for members who were rejected and never resubmitted (0 / unset = off)
+      if (vs.rejectionReminderDays > 0) {
+        await sendRejectionReminders(guild, vs.rejectionReminderDays).catch(err =>
+          logger.error(`Rejection reminders failed for guild ${guildId}:`, { error: err.message })
+        );
       }
 
       // Retention sweep for archived rejected submissions (0 / unset = keep forever)

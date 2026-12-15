@@ -22,9 +22,11 @@ const {
   StringSelectMenuOptionBuilder,
   RoleSelectMenuBuilder,
   ModalBuilder,
+  LabelBuilder,
   TextInputBuilder,
   TextInputStyle,
 } = require('discord.js');
+const { REJECTION_PRESETS } = require('./rejectionPresets');
 
 // ============================================================
 // BUTTONS
@@ -418,6 +420,37 @@ function buildRejectReasonModal(guildId, userId) {
 }
 
 /**
+ * Reject modal with a preset dropdown + free-text note. Same customId as the plain modal, so the
+ * submit handler is shared; it tells them apart by which fields came back.
+ */
+function buildRejectPresetModal(guildId, userId) {
+  const preset = new StringSelectMenuBuilder()
+    .setCustomId('preset')
+    .setPlaceholder('Pick the main problem...')
+    .addOptions(REJECTION_PRESETS.map(p =>
+      new StringSelectMenuOptionBuilder().setValue(p.code).setLabel(p.label)
+    ));
+
+  const note = new TextInputBuilder()
+    .setCustomId('note')
+    .setStyle(TextInputStyle.Paragraph)
+    .setPlaceholder('This message is sent to the member so they know what to fix...')
+    .setMaxLength(500)
+    .setRequired(false);
+
+  return new ModalBuilder()
+    .setCustomId(`verif:mod:rejectReason:${guildId}:${userId}`)
+    .setTitle('Reject Submission')
+    .addLabelComponents(
+      new LabelBuilder().setLabel('Main reason').setStringSelectMenuComponent(preset),
+      new LabelBuilder()
+        .setLabel('Message to the member')
+        .setDescription('Required for “Other” (min 10 characters). Optional otherwise.')
+        .setTextInputComponent(note),
+    );
+}
+
+/**
  * Mod panel components — returns array of 2 rows:
  *   Row 1: Refresh | Notifications | Settings | Rejections
  *   Row 2: Time range select menu
@@ -564,11 +597,22 @@ function buildVerifSettingsModal(guildId, currentSettings) {
     .setMaxLength(4)
     .setRequired(true);
 
+  const rejectionReminderDays = new TextInputBuilder()
+    .setCustomId('rejectionReminderDays')
+    .setLabel('Remind rejected members after (days, 0=off)')
+    .setStyle(TextInputStyle.Short)
+    .setPlaceholder('0 = off (default)')
+    .setValue(String(s.rejectionReminderDays ?? 0))
+    .setMinLength(1)
+    .setMaxLength(2)
+    .setRequired(true);
+
   modal.addComponents(
     new ActionRowBuilder().addComponents(reminderHours),
     new ActionRowBuilder().addComponents(autoKickHours),
     new ActionRowBuilder().addComponents(inviteLink),
     new ActionRowBuilder().addComponents(rejectionRetentionDays),
+    new ActionRowBuilder().addComponents(rejectionReminderDays),
   );
 
   return modal;
@@ -772,6 +816,7 @@ module.exports = {
   buildKinksModal,
   buildKinksStepButtons,
   buildRejectReasonModal,
+  buildRejectPresetModal,
   buildRejectionHistorySelect,
   buildModPanelComponents,
   buildNotifyToggleButton,

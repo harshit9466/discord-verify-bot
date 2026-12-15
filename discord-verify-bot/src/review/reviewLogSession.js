@@ -21,7 +21,7 @@ function prune(now = Date.now()) {
 
 function emptyFilters() {
   return {
-    userId: null, name: null, modId: null, reason: null,
+    userId: null, name: null, modId: null, reason: null, reasonCode: null,
     period: 'all', from: null, to: null,
     minRejections: null, status: null, content: null, roleId: null,
   };

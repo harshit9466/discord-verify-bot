@@ -64,6 +64,7 @@ function filtersFromOptions(options) {
   f.name          = parsed.name;
   f.modId         = options.getUser('mod')?.id ?? null;
   f.reason        = options.getString('reason')?.trim() || null;
+  f.reasonCode    = options.getString('preset');
   f.minRejections = options.getInteger('min_rejections');
   f.status        = options.getString('status');
   f.content       = options.getString('content');
