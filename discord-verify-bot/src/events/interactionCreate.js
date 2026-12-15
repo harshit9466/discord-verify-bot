@@ -16,8 +16,13 @@ const settingsRepo  = require('../db/settingsRepository');
 const rejectionRepo = require('../db/rejectionRepository');
 const reviewLog     = require('../review/reviewLogHandlers');
 const { isModerator } = require('../utils/permissions');
+const { withReviewLock } = require('../db/reviewLock');
 
 const MAX_RETENTION_DAYS = 3650;
+
+const STALE_REQUEST_MESSAGE = '⚠️ This request is no longer active — it was already approved or rejected, the member edited and resubmitted, or they left the server.';
+const BUSY_REQUEST_MESSAGE  = '⏳ Another moderator is handling this request right now — check the queue in a moment.';
+const NO_SUBMISSION_MESSAGE = '⚠️ This card has no saved submission behind it (it predates submission tracking), so approving would assign the wrong roles. Reject it so the member resubmits.';
 
 module.exports = {
   name: 'interactionCreate',
@@ -85,7 +90,7 @@ async function handleRoleSelectMenu(interaction, parts) {
 async function handleModalSubmit(interaction, parts) {
   if      (parts[1] === 'modal' && parts[2] === 'intro')         await step_introSubmit(interaction, parts);
   else if (parts[1] === 'modal' && parts[2] === 'kinks')         await step_kinksSubmit(interaction, parts);
-  else if (parts[1] === 'mod'   && parts[2] === 'rejectReason')  await mod_rejectReason(interaction, parts);
+  else if (parts[1] === 'mod'   && parts[2] === 'rejectReason')  await withModLock(interaction, parts[3], parts[4], () => mod_rejectReason(interaction, parts));
   else if (parts[1] === 'modal' && parts[2] === 'verifSettings') await modal_saveVerifSettings(interaction, parts);
   else if (parts[1] === 'modal' && parts[2] === 'editConfig')    await modal_saveConfig(interaction, parts);
   else if (parts[1] === 'rl')                                    await reviewLog.handleModal(interaction, parts);
@@ -622,7 +627,7 @@ async function mod_action(interaction, parts) {
 
   if (subAction === 'approve') {
     await interaction.deferUpdate();
-    await mod_approve(interaction, guildId, userId, config);
+    await withModLock(interaction, guildId, userId, () => mod_approve(interaction, guildId, userId, config));
   } else if (subAction === 'reject') {
     await interaction.showModal(components.buildRejectReasonModal(guildId, userId));
   } else if (subAction === 'history') {
@@ -635,13 +640,24 @@ async function mod_approve(interaction, guildId, userId, config) {
   if (!guild) return interaction.followUp({ content: 'Guild not found.', flags: MessageFlags.Ephemeral });
 
   try {
-    // Fetch member and state in parallel — two independent network calls
-    const [member, state] = await Promise.all([
+    // Fetch member, state and the DB record in parallel — independent calls
+    const [member, state, dbMember] = await Promise.all([
       guild.members.fetch(userId),
       getState(guildId, userId),
+      memberRepo.findMember(userId, guildId).catch(() => null),
     ]);
 
-    const pref = state?.contentPreference ?? 'SFW';
+    // Approving without a live submission would fall through to the SFW/Traveler defaults with no
+    // category roles (the INC-001 outcome) — e.g. when another mod rejected this card first.
+    if (isStaleModQueueAction(state, dbMember, interaction.message)) {
+      interaction.message.delete().catch(() => {});
+      return interaction.followUp({ content: STALE_REQUEST_MESSAGE, flags: MessageFlags.Ephemeral });
+    }
+    if (!state) {
+      return interaction.followUp({ content: NO_SUBMISSION_MESSAGE, flags: MessageFlags.Ephemeral });
+    }
+
+    const pref = state.contentPreference ?? 'SFW';
 
     let roleId, roleName;
     if (pref === 'NSFW_ONLY') {
@@ -779,10 +795,7 @@ async function mod_rejectReason(interaction, parts) {
   // Another mod may have handled this while the modal was open, or the member edited and resubmitted
   if (isStaleModQueueAction(state, dbMember, interaction.message)) {
     interaction.message?.delete().catch(() => {});
-    return interaction.reply({
-      content: '⚠️ This request is no longer active — it was already approved or rejected, the member edited and resubmitted, or they left the server.',
-      flags: MessageFlags.Ephemeral,
-    });
+    return interaction.reply({ content: STALE_REQUEST_MESSAGE, flags: MessageFlags.Ephemeral });
   }
 
   await interaction.deferUpdate();
@@ -860,6 +873,16 @@ async function mod_rejectReason(interaction, parts) {
 // ============================================================
 // REJECTION HISTORY — rejected log card + mod history viewer
 // ============================================================
+
+// Runs an approve/reject under the per-member lock; the loser is told instead of racing the winner
+async function withModLock(interaction, guildId, userId, fn) {
+  const outcome = await withReviewLock(guildId, userId, fn);
+  if (!outcome.busy) return;
+
+  const payload = { content: BUSY_REQUEST_MESSAGE, flags: MessageFlags.Ephemeral };
+  if (interaction.deferred || interaction.replied) await interaction.followUp(payload).catch(() => {});
+  else await interaction.reply(payload).catch(() => {});
+}
 
 // A queue card is stale when the member's live submission is no longer the one this card shows.
 // No active state is only conclusive when the members table says the request was already settled —
