@@ -96,10 +96,72 @@ async function initDb() {
       ALTER TABLE verification_states ADD COLUMN IF NOT EXISTS previous_selected_roles JSONB;
       ALTER TABLE verification_states ADD COLUMN IF NOT EXISTS status                  VARCHAR(20) NOT NULL DEFAULT 'ACTIVE';
     `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS verification_rejections (
+        id               SERIAL PRIMARY KEY,
+        guild_id         VARCHAR(20)  NOT NULL,
+        discord_user_id  VARCHAR(20)  NOT NULL,
+        rejection_no     INTEGER      NOT NULL,
+        reason           TEXT         NOT NULL,
+        reason_code      VARCHAR(30),
+        rejected_by      VARCHAR(20),
+        rejected_by_tag  VARCHAR(40),
+        rejected_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+        submission       JSONB,
+        log_message_ids  JSONB        NOT NULL DEFAULT '[]',
+        outcome          VARCHAR(20)  NOT NULL DEFAULT 'OPEN',
+        purged_at        TIMESTAMPTZ,
+        UNIQUE (guild_id, discord_user_id, rejection_no)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_rejections_user ON verification_rejections(guild_id, discord_user_id);
+      CREATE INDEX IF NOT EXISTS idx_rejections_mod  ON verification_rejections(guild_id, rejected_by, rejected_at);
+      CREATE INDEX IF NOT EXISTS idx_rejections_at   ON verification_rejections(guild_id, rejected_at);
+    `);
+
+    // Never fatal: a failed backfill must not stop the bot from starting
+    await backfillRejectionsFromEvents(client).catch(err =>
+      logger.warn('Rejection history backfill skipped: ' + err.message)
+    );
+
     logger.info('Database tables initialized successfully');
   } finally {
     client.release();
   }
+}
+
+// One-time import of pre-existing REJECTED events (reason, mod, date; no submission content).
+// Runs only while the table is empty — after the first real rejection is archived the
+// events/rejections timestamps no longer line up, so a re-run would duplicate rows.
+async function backfillRejectionsFromEvents(client) {
+  const { rows } = await client.query('SELECT 1 FROM verification_rejections LIMIT 1');
+  if (rows.length > 0) return;
+
+  const inserted = await client.query(`
+    INSERT INTO verification_rejections
+      (guild_id, discord_user_id, rejection_no, reason, rejected_by, rejected_at)
+    SELECT guild_id,
+           discord_user_id,
+           ROW_NUMBER() OVER (PARTITION BY guild_id, discord_user_id ORDER BY event_at, id),
+           COALESCE(NULLIF(BTRIM(REGEXP_REPLACE(notes, '^Reason:\\s*', '', 'i')), ''), 'No reason recorded'),
+           triggered_by,
+           event_at
+    FROM events
+    WHERE event_type = 'REJECTED'
+  `);
+  if (inserted.rowCount === 0) return;
+
+  await client.query(`
+    UPDATE verification_rejections r
+    SET outcome = 'APPROVED_LATER'
+    FROM members m
+    WHERE m.guild_id = r.guild_id
+      AND m.discord_user_id = r.discord_user_id
+      AND m.verification_status = 'VERIFIED'
+      AND m.verified_at > r.rejected_at
+      AND r.outcome = 'OPEN'
+  `);
+  logger.info(`Backfilled ${inserted.rowCount} past rejections from events`);
 }
 
 module.exports = { pool, initDb };

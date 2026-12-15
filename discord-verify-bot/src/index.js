@@ -84,6 +84,7 @@ const eventRepo    = require('./db/eventRepository');
 const settingsRepo = require('./db/settingsRepository');
 const embeds       = require('./utils/embeds');
 const components   = require('./utils/components');
+const { purgeExpiredRejections } = require('./utils/rejectionPurge');
 
 client.once('clientReady', async () => {
   // Load persisted settings from DB into in-memory config cache
@@ -207,6 +208,13 @@ client.once('clientReady', async () => {
             logger.error(`Auto-kick failed for ${row.discord_user_id}:`, { error: err.message });
           }
         }
+      }
+
+      // Retention sweep for archived rejected submissions (0 / unset = keep forever)
+      if (vs.rejectionRetentionDays > 0) {
+        await purgeExpiredRejections(guild, config, vs.rejectionRetentionDays).catch(err =>
+          logger.error(`Rejection purge failed for guild ${guildId}:`, { error: err.message })
+        );
       }
     }
   };
