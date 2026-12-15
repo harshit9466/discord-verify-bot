@@ -18,7 +18,134 @@ const COLORS = {
   RED:      0xED4245, // Error/danger
   CYAN:     0x00B0F4, // Auto-verify / info
   PINK:     0xEB459E, // Content preference
+  ORANGE:   0xE67E22, // Resubmission after a rejection
+  DARK_RED: 0x992D22, // Repeat rejections
 };
+
+// Discord rejects a message once the text of all its embeds exceeds 6000 characters combined
+const EMBED_TEXT_BUDGET = 5800;
+const FIELD_MAX         = 1024;
+
+const DIFF_FIELDS = [
+  { key: 'displayName', label: 'Name' },
+  { key: 'age',         label: 'Age' },
+  { key: 'location',    label: 'Location' },
+  { key: 'howFound',    label: 'How Found' },
+  { key: 'aboutYou',    label: 'Introduction' },
+  { key: 'kinks',       label: 'Kinks' },
+  { key: 'hardLimits',  label: 'Hard Limits' },
+];
+
+const PREF_LABELS = { SFW: '🌞 SFW Only', NSFW: '🌗 SFW + NSFW', NSFW_ONLY: '🔞 NSFW Only' };
+
+function clip(text, max) {
+  const s = String(text ?? '');
+  return s.length > max ? s.slice(0, max - 1) + '…' : s;
+}
+
+function embedTextLength(embed) {
+  const d = embed.data;
+  return (d.title?.length ?? 0)
+    + (d.description?.length ?? 0)
+    + (d.footer?.text?.length ?? 0)
+    + (d.author?.name?.length ?? 0)
+    + (d.fields ?? []).reduce((sum, f) => sum + f.name.length + f.value.length, 0);
+}
+
+// Adds a field trimmed to whatever room is left, or skips it when there is none — optional
+// context must never push the whole embed over Discord's limit and lose the mod queue card.
+function addFieldWithinBudget(embed, name, value, index) {
+  const room = EMBED_TEXT_BUDGET - embedTextLength(embed) - name.length;
+  if (room < 40) return;
+  const field = { name, value: clip(value, Math.min(FIELD_MAX, room)) };
+  if (index === undefined) embed.addFields(field);
+  else embed.spliceFields(index, 0, field);
+}
+
+function buildRoleLines(selectedRoles, config) {
+  return (config?.roleCategories ?? []).map((cat, i) => {
+    const ids = selectedRoles?.[i] || [];
+    const labels = ids.map(id => {
+      const r = cat.roles.find(role => role.id === id);
+      return r ? `${r.emoji || ''} ${r.label}` : id;
+    });
+    return `**${cat.name}:** ${labels.join(', ') || '_None_'}`;
+  }).join('\n');
+}
+
+/**
+ * Field-by-field diff between two submissions ({ intro, selectedRoles, contentPreference }).
+ * Returns display lines; empty array means nothing changed.
+ */
+function diffSubmissions(prev, curr, config) {
+  const prevIntro = prev?.intro ?? {};
+  const currIntro = curr?.intro ?? {};
+  const trunc = (val, n = 60) => {
+    if (!val) return null;
+    const s = String(val);
+    return s.length > n ? s.slice(0, n) + '…' : s;
+  };
+
+  const changes = DIFF_FIELDS
+    .filter(f => (prevIntro[f.key] ?? null) !== (currIntro[f.key] ?? null))
+    .map(f => {
+      const oldVal = trunc(prevIntro[f.key]) ?? '_empty_';
+      const newVal = trunc(currIntro[f.key]) ?? '_empty_';
+      return `**${f.label}:** ~~${oldVal}~~ → **${newVal}**`;
+    });
+
+  if (prev?.contentPreference && curr?.contentPreference && prev.contentPreference !== curr.contentPreference) {
+    const label = pref => PREF_LABELS[pref] ?? pref;
+    changes.push(`**Content:** ~~${label(prev.contentPreference)}~~ → **${label(curr.contentPreference)}**`);
+  }
+
+  if (prev?.selectedRoles) {
+    const prevIds = new Set(Object.values(prev.selectedRoles).flat());
+    const newIds  = new Set(Object.values(curr?.selectedRoles ?? {}).flat());
+    const added   = [...newIds].filter(id => !prevIds.has(id));
+    const removed = [...prevIds].filter(id => !newIds.has(id));
+
+    if (added.length > 0 || removed.length > 0) {
+      const allRoles = config?.roleCategories?.flatMap(c => c.roles) ?? [];
+      const nameOf   = id => allRoles.find(r => r.id === id)?.label ?? `<@&${id}>`;
+      const parts    = [];
+      if (removed.length > 0) parts.push(`~~${removed.map(nameOf).join(', ')}~~`);
+      if (added.length > 0)   parts.push(`**${added.map(nameOf).join(', ')}**`);
+      changes.push(`**Roles:** ${parts.join(' → ')}`);
+    }
+  }
+
+  return changes;
+}
+
+function rejectionUnix(rejection) {
+  return Math.floor(rejection.rejectedAt.getTime() / 1000);
+}
+
+function rejectedByLabel(rejection) {
+  if (!rejection.rejectedBy) return '_unknown_';
+  return `<@${rejection.rejectedBy}>${rejection.rejectedByTag ? `\n${rejection.rejectedByTag}` : ''}`;
+}
+
+function archiveMarker(rejection) {
+  if (rejection.submission) return '📦';
+  return rejection.purgedAt ? '🗑️' : '❔';
+}
+
+function describeLastRejection(rejection) {
+  const by = rejection.rejectedBy ? ` · by <@${rejection.rejectedBy}>` : '';
+  return `**#${rejection.rejectionNo}** · <t:${rejectionUnix(rejection)}:R>${by}\n**Reason:** ${clip(rejection.reason, 350)}`;
+}
+
+function describeRejectionList(rejections, max = 6) {
+  const shown = rejections.slice(-max).reverse();
+  const lines = shown.map(r => {
+    const by = r.rejectedBy ? ` · <@${r.rejectedBy}>` : '';
+    return `**#${r.rejectionNo}** · <t:${rejectionUnix(r)}:d>${by} — ${clip(r.reason, 90)}`;
+  });
+  if (rejections.length > max) lines.push(`_…and ${rejections.length - max} older_`);
+  return lines.join('\n');
+}
 
 /**
  * Welcome embed — pehla message jo new member ko milta hai
@@ -165,18 +292,9 @@ function buildRejectedEmbed(reason) {
 /**
  * Mod queue card — mods ko dikhai deta hai (formatted info + Approve/Reject buttons)
  */
-function buildModQueueEmbed(member, state, config, crossVerifiedIn = []) {
+function buildModQueueEmbed(member, state, config, crossVerifiedIn = [], rejections = []) {
   const { intro, contentPreference, selectedRoles } = state;
-
-  // Har category ke selected roles ko readable string mein convert karo
-  const roleLines = config.roleCategories.map((cat, i) => {
-    const ids = selectedRoles?.[i] || [];
-    const labels = ids.map(id => {
-      const r = cat.roles.find(role => role.id === id);
-      return r ? `${r.emoji || ''} ${r.label}` : id;
-    });
-    return `**${cat.name}:** ${labels.join(', ') || '_None_'}`;
-  }).join('\n');
+  const roleLines = buildRoleLines(selectedRoles, config);
 
   const prefLabel = contentPreference === 'NSFW_ONLY'
     ? '🔞 NSFW Only'
@@ -196,9 +314,17 @@ function buildModQueueEmbed(member, state, config, crossVerifiedIn = []) {
     `**Content:** ${prefLabel}`,
   ].filter(Boolean).join('\n');
 
+  const rejectedBefore = rejections.length;
+  const lastRejection  = rejections.at(-1) ?? null;
+
   const embed = new EmbedBuilder()
-    .setColor(COLORS.YELLOW)
-    .setTitle('📋 New Verification Request')
+    .setColor(rejectedBefore >= 2 ? COLORS.DARK_RED : rejectedBefore === 1 ? COLORS.ORANGE : COLORS.YELLOW)
+    .setTitle(
+      rejectedBefore >= 2 ? `🚨 Verification Request — Rejected ${rejectedBefore}× Before`
+      : rejectedBefore === 1 ? '🔁 Verification Request — Resubmission'
+      : '📋 New Verification Request'
+    )
+    .setFooter({ text: 'Use buttons below to approve or reject' })
     .setThumbnail(member.user.displayAvatarURL({ dynamic: true }))
     .addFields(
       { name: '👤 User',            value: `${member.user.tag}\n<@${member.id}>\nID: \`${member.id}\`${ageWarning}`, inline: true },
@@ -219,50 +345,31 @@ function buildModQueueEmbed(member, state, config, crossVerifiedIn = []) {
     embed.addFields({ name: '🚫 Hard Limits', value: intro.hardLimits });
   }
 
-  embed.addFields({ name: '🏷️ Selected Roles', value: roleLines || '_None_' });
+  embed.addFields({ name: '🏷️ Selected Roles', value: clip(roleLines || '_None_', FIELD_MAX) });
 
-  if (state.previousIntro) {
-    const prev = state.previousIntro;
-    const DIFF_FIELDS = [
-      { key: 'displayName', label: 'Name' },
-      { key: 'age',         label: 'Age' },
-      { key: 'location',    label: 'Location' },
-      { key: 'howFound',    label: 'How Found' },
-      { key: 'aboutYou',   label: 'Introduction' },
-      { key: 'kinks',      label: 'Kinks' },
-      { key: 'hardLimits', label: 'Hard Limits' },
-    ];
-    const trunc = (val, n = 60) => val ? (val.length > n ? val.slice(0, n) + '…' : val) : null;
+  // The rejected submission is the baseline mods care about; the pending-edit baseline is the fallback
+  const rejectionBaseline = lastRejection?.submission ?? null;
+  const baseline = rejectionBaseline
+    ?? (state.previousIntro ? { intro: state.previousIntro, selectedRoles: state.previousSelectedRoles } : null);
 
-    const changes = DIFF_FIELDS
-      .filter(f => (prev[f.key] ?? null) !== (intro[f.key] ?? null))
-      .map(f => {
-        const oldVal = trunc(prev[f.key]) ?? '_empty_';
-        const newVal = trunc(intro[f.key]) ?? '_empty_';
-        return `**${f.label}:** ~~${oldVal}~~ → **${newVal}**`;
-      });
+  if (lastRejection) {
+    addFieldWithinBudget(embed, `⚠️ Previously Rejected (${rejectedBefore}×)`, describeLastRejection(lastRejection), 4);
+  }
 
-    // Role diff — compare previousSelectedRoles vs current selectedRoles
-    if (state.previousSelectedRoles) {
-      const prevIds = new Set(Object.values(state.previousSelectedRoles).flat());
-      const newIds  = new Set(Object.values(state.selectedRoles ?? {}).flat());
-      const added   = [...newIds].filter(id => !prevIds.has(id));
-      const removed = [...prevIds].filter(id => !newIds.has(id));
+  if (baseline) {
+    const changes  = diffSubmissions(baseline, { intro, selectedRoles, contentPreference }, config);
+    const noChange = rejectionBaseline
+      ? '🚩 **No changes** — resubmitted exactly as it was rejected.'
+      : '_No changes detected_';
+    addFieldWithinBudget(
+      embed,
+      rejectionBaseline ? `✏️ Changes Since Rejection #${lastRejection.rejectionNo}` : '✏️ Changes from Previous Submission',
+      changes.length > 0 ? changes.join('\n') : noChange,
+    );
+  }
 
-      if (added.length > 0 || removed.length > 0) {
-        const allRoles = config?.roleCategories?.flatMap(c => c.roles) ?? [];
-        const nameOf   = id => allRoles.find(r => r.id === id)?.label ?? `<@&${id}>`;
-        const parts    = [];
-        if (removed.length > 0) parts.push(`~~${removed.map(nameOf).join(', ')}~~`);
-        if (added.length > 0)   parts.push(`**${added.map(nameOf).join(', ')}**`);
-        changes.push(`**Roles:** ${parts.join(' → ')}`);
-      }
-    }
-
-    embed.addFields({
-      name:  '✏️ Changes from Previous Submission',
-      value: changes.length > 0 ? changes.join('\n') : '_No changes detected_',
-    });
+  if (rejectedBefore >= 2) {
+    addFieldWithinBudget(embed, '📜 Earlier Rejections', describeRejectionList(rejections.slice(0, -1)), 5);
   }
 
   if (crossVerifiedIn.length > 0) {
@@ -272,9 +379,7 @@ function buildModQueueEmbed(member, state, config, crossVerifiedIn = []) {
     });
   }
 
-  embed
-    .setFooter({ text: 'Use buttons below to approve or reject' })
-    .setTimestamp();
+  embed.setTimestamp();
 
   return embed;
 }
@@ -453,6 +558,120 @@ function buildRejectedLogEmbed(member, modUser, reason) {
 }
 
 /**
+ * Full archived submission of one rejection — used in the rejected log channel and the mod history viewer.
+ * Worst case (every field at its modal limit) stays well under Discord's 6000-char embed cap.
+ */
+function buildRejectionDetailEmbed(rejection, config, { user = null } = {}) {
+  const submission = rejection.submission;
+  const intro      = submission?.intro ?? {};
+  const isRepeat   = rejection.rejectionNo >= 2;
+
+  const embed = new EmbedBuilder()
+    .setColor(isRepeat ? COLORS.DARK_RED : COLORS.RED)
+    .setTitle(isRepeat ? `🔁 Rejected Again — Attempt #${rejection.rejectionNo}` : '❌ Verification Rejected — Attempt #1')
+    .setTimestamp(rejection.rejectedAt)
+    .addFields(
+      { name: '👤 User',        value: `${user ? `${user.tag}\n` : ''}<@${rejection.userId}>\nID: \`${rejection.userId}\``, inline: true },
+      { name: '👮 Rejected By', value: rejectedByLabel(rejection), inline: true },
+      { name: '📝 Reason',      value: clip(rejection.reason, FIELD_MAX) },
+    );
+
+  if (user) {
+    const accountAgeDays = Math.floor((Date.now() - user.createdTimestamp) / 86400000);
+    embed
+      .setThumbnail(user.displayAvatarURL({ dynamic: true }))
+      .setFooter({ text: `Account age: ${accountAgeDays}d` });
+  }
+
+  if (!submission) {
+    embed.addFields({
+      name:  '📦 Submission',
+      value: rejection.purgedAt
+        ? '🗑️ Deleted by the retention policy. Reason, mod and date are kept.'
+        : '_Not archived — this rejection happened before submissions were being saved._',
+    });
+    return embed;
+  }
+
+  const profileLines = [
+    `**Name:** ${intro.displayName || '_Not provided_'}`,
+    `**Age:** ${intro.age || '_Not provided_'}`,
+    intro.location ? `**Location:** ${intro.location}` : null,
+    `**Content:** ${PREF_LABELS[submission.contentPreference] ?? '_Not set_'}`,
+  ].filter(Boolean).join('\n');
+
+  embed.addFields(
+    { name: '👤 Profile',           value: clip(profileLines, FIELD_MAX) },
+    { name: '🔍 How They Found Us', value: clip(intro.howFound || '_Not provided_', FIELD_MAX) },
+    { name: '📝 Introduction',      value: clip(intro.aboutYou || '_Not provided_', FIELD_MAX) },
+  );
+  if (intro.kinks)      addFieldWithinBudget(embed, '🔗 Kinks', intro.kinks);
+  if (intro.hardLimits) addFieldWithinBudget(embed, '🚫 Hard Limits', intro.hardLimits);
+
+  const roleLines = buildRoleLines(submission.selectedRoles, config);
+  if (roleLines) addFieldWithinBudget(embed, '🏷️ Selected Roles', roleLines);
+
+  return embed;
+}
+
+/**
+ * Second log card for repeat rejections — what changed since the previous rejection + the timeline.
+ * Returns null for a first rejection (nothing to compare).
+ */
+function buildRejectionContextEmbed(rejection, previous, config) {
+  if (previous.length === 0) return null;
+  const last = previous.at(-1);
+
+  const embed = new EmbedBuilder()
+    .setColor(COLORS.DARK_RED)
+    .setTitle(`📜 Rejection History — ${rejection.rejectionNo} Total`);
+
+  let diffValue = '_Previous submission was not archived — nothing to compare._';
+  if (rejection.submission && last.submission) {
+    const changes = diffSubmissions(last.submission, rejection.submission, config);
+    diffValue = changes.length > 0
+      ? changes.join('\n')
+      : '🚩 **No changes** — resubmitted exactly as it was rejected.';
+  }
+  addFieldWithinBudget(embed, `✏️ Changes Since Rejection #${last.rejectionNo}`, diffValue);
+  addFieldWithinBudget(embed, '🗂️ Earlier Rejections', describeRejectionList(previous));
+
+  return embed;
+}
+
+/**
+ * Rejected log channel payloads: the full submission card, plus a history card for repeat rejections.
+ * Two messages because all embeds in one message share Discord's 6000-char cap.
+ */
+function buildRejectedLogMessages(member, rejection, history, config) {
+  const previous = history.filter(r => r.rejectionNo < rejection.rejectionNo);
+  const context  = buildRejectionContextEmbed(rejection, previous, config);
+
+  return [
+    { embeds: [buildRejectionDetailEmbed(rejection, config, { user: member.user })] },
+    ...(context ? [{ embeds: [context] }] : []),
+  ];
+}
+
+/**
+ * Timeline of every rejection of one member — ephemeral, opened from the mod queue History button
+ */
+function buildRejectionHistoryEmbed(userId, rejections) {
+  const shown = rejections.slice(-15).reverse();
+  const lines = shown.map(r => {
+    const by = r.rejectedBy ? ` · <@${r.rejectedBy}>` : '';
+    return `${archiveMarker(r)} **#${r.rejectionNo}** · <t:${rejectionUnix(r)}:d>${by} — ${clip(r.reason, 160)}`;
+  });
+  if (rejections.length > shown.length) lines.push(`_…and ${rejections.length - shown.length} older_`);
+
+  return new EmbedBuilder()
+    .setColor(COLORS.DARK_RED)
+    .setTitle(`📜 Rejection History — ${rejections.length}× Rejected`)
+    .setDescription(clip(`Member: <@${userId}> (\`${userId}\`)\n\n${lines.join('\n')}`, 4096))
+    .setFooter({ text: '📦 archived · 🗑️ deleted by retention · ❔ not archived · pick an entry below to view it' });
+}
+
+/**
  * Mod panel embed — #mod-panel mein pinned rehta hai, stats + subscriber count dikhata hai
  */
 function buildModPanelEmbed(stats, subscriberCount, days = 7) {
@@ -547,6 +766,10 @@ function buildVerifSettingsEmbed(settings) {
     ? (s.kickInviteLink ? `✅ ON — \`${s.kickInviteLink}\`` : '✅ ON — *(no link set — edit to add)*')
     : '❌ OFF';
   const modsRoleStatus = s.modsRoleId ? `<@&${s.modsRoleId}>` : '*(not set)*';
+  const retentionDays  = s.rejectionRetentionDays ?? 0;
+  const retentionStatus = retentionDays > 0
+    ? `🗑️ Deleted **${retentionDays} days** after rejection — the saved submission *and* its rejected-log copy.\n*Reason, mod and date are kept.*`
+    : '♾️ **Indefinite** — rejected submissions are kept (encrypted in the database).';
 
   return new EmbedBuilder()
     .setColor(COLORS.BLURPLE)
@@ -557,6 +780,7 @@ function buildVerifSettingsEmbed(settings) {
       { name: '🚪 Auto-Kick',         value: kickStatus },
       { name: '🔗 Invite Link',        value: `${inviteStatus}\n*(sent on kick and unverified-leave DM)*` },
       { name: '👮 Mods Role',          value: `${modsRoleStatus}\n*(mentioned in unverified-leave DM)*` },
+      { name: '🗃️ Rejected Submissions', value: retentionStatus },
     )
     .setFooter({ text: 'Toggle buttons to turn on/off · Edit Hours & Link to change values' });
 }
@@ -662,6 +886,9 @@ module.exports = {
   buildAutoVerifyEmbed,
   buildVerifiedLogEmbed,
   buildRejectedLogEmbed,
+  buildRejectedLogMessages,
+  buildRejectionDetailEmbed,
+  buildRejectionHistoryEmbed,
   buildModPanelEmbed,
   buildRejectionStatsEmbed,
   buildReminderDMEmbed,

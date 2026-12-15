@@ -186,7 +186,7 @@ function buildOpenIntroButton(guildId, userId) {
 /**
  * Mod queue action buttons — Approve / Reject / View Profile
  */
-function buildModQueueButtons(guildId, userId) {
+function buildModQueueButtons(guildId, userId, rejectionCount = 0) {
   const approve = new ButtonBuilder()
     .setCustomId(`verif:mod:approve:${guildId}:${userId}`)
     .setLabel('✅ Approve')
@@ -202,7 +202,48 @@ function buildModQueueButtons(guildId, userId) {
     .setLabel('🔎 View Profile')
     .setStyle(ButtonStyle.Link);
 
-  return new ActionRowBuilder().addComponents(approve, reject, viewProfile);
+  const buttons = [approve, reject];
+
+  if (rejectionCount > 0) {
+    buttons.push(
+      new ButtonBuilder()
+        .setCustomId(`verif:mod:history:${guildId}:${userId}`)
+        .setLabel(`📜 History (${rejectionCount})`)
+        .setStyle(ButtonStyle.Secondary),
+    );
+  }
+
+  buttons.push(viewProfile);
+  return new ActionRowBuilder().addComponents(...buttons);
+}
+
+/**
+ * Dropdown under the rejection history timeline — "timeline" or one rejection's full submission.
+ * Discord caps a select menu at 25 options, so the 24 most recent rejections are offered.
+ */
+function buildRejectionHistorySelect(guildId, userId, rejections, selected = 'timeline') {
+  const options = [
+    new StringSelectMenuOptionBuilder()
+      .setValue('timeline')
+      .setLabel('Timeline overview')
+      .setEmoji('📜')
+      .setDefault(selected === 'timeline'),
+    ...rejections.slice(-24).reverse().map(r => {
+      const reason = r.reason.length > 100 ? r.reason.slice(0, 99) + '…' : r.reason;
+      return new StringSelectMenuOptionBuilder()
+        .setValue(String(r.rejectionNo))
+        .setLabel(`#${r.rejectionNo} · ${r.rejectedAt.toISOString().slice(0, 10)}`)
+        .setDescription(reason)
+        .setDefault(selected === String(r.rejectionNo));
+    }),
+  ];
+
+  return new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder()
+      .setCustomId(`verif:mod:histview:${guildId}:${userId}`)
+      .setPlaceholder('View a full submission...')
+      .addOptions(options),
+  );
 }
 
 // ============================================================
@@ -508,10 +549,21 @@ function buildVerifSettingsModal(guildId, currentSettings) {
     .setMaxLength(150)
     .setRequired(false);
 
+  const rejectionRetentionDays = new TextInputBuilder()
+    .setCustomId('rejectionRetentionDays')
+    .setLabel('Delete rejected data after (days, 0=never)')
+    .setStyle(TextInputStyle.Short)
+    .setPlaceholder('0 = keep forever (default)')
+    .setValue(String(s.rejectionRetentionDays ?? 0))
+    .setMinLength(1)
+    .setMaxLength(4)
+    .setRequired(true);
+
   modal.addComponents(
     new ActionRowBuilder().addComponents(reminderHours),
     new ActionRowBuilder().addComponents(autoKickHours),
     new ActionRowBuilder().addComponents(inviteLink),
+    new ActionRowBuilder().addComponents(rejectionRetentionDays),
   );
 
   return modal;
@@ -715,6 +767,7 @@ module.exports = {
   buildKinksModal,
   buildKinksStepButtons,
   buildRejectReasonModal,
+  buildRejectionHistorySelect,
   buildModPanelComponents,
   buildNotifyToggleButton,
   buildVerifSettingsComponents,

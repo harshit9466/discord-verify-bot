@@ -13,6 +13,9 @@ const eventRepo   = require('../db/eventRepository');
 const modSubRepo    = require('../db/modSubscriberRepository');
 const statsRepo     = require('../db/statsRepository');
 const settingsRepo  = require('../db/settingsRepository');
+const rejectionRepo = require('../db/rejectionRepository');
+
+const MAX_RETENTION_DAYS = 3650;
 
 module.exports = {
   name: 'interactionCreate',
@@ -68,6 +71,7 @@ async function handleSelectMenu(interaction, parts) {
   if      (parts[1] === 'select')        await step_roleSelect(interaction, parts);
   else if (parts[1] === 'editrolespick') await step_editRolesPick(interaction, parts);
   else if (parts[1] === 'panel')         await panel_action(interaction, parts);
+  else if (parts[1] === 'mod' && parts[2] === 'histview') await mod_historyView(interaction, parts);
 }
 
 async function handleRoleSelectMenu(interaction, parts) {
@@ -616,6 +620,8 @@ async function mod_action(interaction, parts) {
     await mod_approve(interaction, guildId, userId, config);
   } else if (subAction === 'reject') {
     await interaction.showModal(components.buildRejectReasonModal(guildId, userId));
+  } else if (subAction === 'history') {
+    await mod_showHistory(interaction, guildId, userId);
   }
 }
 
@@ -728,6 +734,8 @@ async function mod_approve(interaction, guildId, userId, config) {
       notes:       `Approved by ${interaction.user.tag}`,
     }).catch(() => {});
 
+    rejectionRepo.markApprovedLater(guildId, userId).catch(() => {});
+
     await markApproved(guildId, userId);
     logger.info(member.user.tag + ' approved by ' + interaction.user.tag + ' in ' + guild.name);
 
@@ -758,10 +766,40 @@ async function mod_rejectReason(interaction, parts) {
   const guild = interaction.client.guilds.cache.get(guildId);
   if (!guild) return interaction.reply({ content: 'Guild not found.', flags: MessageFlags.Ephemeral });
 
+  const [state, dbMember] = await Promise.all([
+    getState(guildId, userId),
+    memberRepo.findMember(userId, guildId).catch(() => null),
+  ]);
+
+  // Another mod may have handled this while the modal was open, or the member edited and resubmitted
+  if (isStaleModQueueAction(state, dbMember, interaction.message)) {
+    interaction.message?.delete().catch(() => {});
+    return interaction.reply({
+      content: '⚠️ This request is no longer active — it was already approved or rejected, the member edited and resubmitted, or they left the server.',
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
   await interaction.deferUpdate();
 
   try {
     const member = await guild.members.fetch(userId);
+
+    // Archive first so the submission survives even if a later step fails
+    const rejection = await rejectionRepo.createRejection(guildId, userId, {
+      reason,
+      rejectedBy:    interaction.user.id,
+      rejectedByTag: interaction.user.tag,
+      submission:    state
+        ? { intro: state.intro, contentPreference: state.contentPreference, selectedRoles: state.selectedRoles }
+        : null,
+    }).catch(err => {
+      logger.error('Failed to archive rejection for ' + userId + ':', { error: err.message });
+      return null;
+    });
+    const history = rejection
+      ? await rejectionRepo.getRejectionsForMember(guildId, userId).catch(() => [rejection])
+      : [];
 
     // Remove pending role from cache — no sequential dependency on DM/delete
     const pendingRole = guild.roles.cache.get(config.roles.verificationPendingRoleId);
@@ -775,20 +813,14 @@ async function mod_rejectReason(interaction, parts) {
         logger.warn('Could not delete mod queue message: ' + err.message)
       ),
 
-      (async () => {
-        const rejectedLogChannel = guild.channels.cache.get(config.channels.rejectedLogChannelId);
-        if (rejectedLogChannel) {
-          await rejectedLogChannel.send({
-            embeds: [embeds.buildRejectedLogEmbed(member, interaction.user, reason)],
-          }).catch(() => {});
-        }
-      })(),
+      postRejectionLog(guild, config, member, interaction.user, reason, rejection, history),
 
       (async () => {
         const logChannel = guild.channels.cache.get(config.channels.logChannelId);
         if (logChannel) {
+          const attempt = rejection ? ` | Attempt #${rejection.rejectionNo}` : '';
           await logChannel.send({
-            content: `❌ Rejected: ${member.user.tag} | By: ${interaction.user.tag} | Reason: ${reason}`,
+            content: `❌ Rejected: ${member.user.tag} | By: ${interaction.user.tag} | Reason: ${reason}${attempt}`,
           }).catch(() => {});
         }
       })(),
@@ -818,6 +850,100 @@ async function mod_rejectReason(interaction, parts) {
     logger.error('Failed to reject member ' + userId + ':', { error: err.message });
     await interaction.followUp({ content: 'Rejection failed: ' + err.message, flags: MessageFlags.Ephemeral }).catch(() => {});
   }
+}
+
+// ============================================================
+// REJECTION HISTORY — rejected log card + mod history viewer
+// ============================================================
+
+function isModerator(interaction) {
+  return Boolean(
+    interaction.memberPermissions?.has(PermissionFlagsBits.ManageRoles) ||
+    interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)
+  );
+}
+
+// A queue card is stale when the member's live submission is no longer the one this card shows.
+// No active state is only conclusive when the members table says the request was already settled —
+// older queue cards can predate verification_states and must stay actionable.
+function isStaleModQueueAction(state, dbMember, message) {
+  if (state) {
+    return state.step !== STEPS.PENDING
+      || Boolean(state.modMessageId && message && state.modMessageId !== message.id);
+  }
+  return ['VERIFIED', 'REJECTED', 'LEFT_UNVERIFIED'].includes(dbMember?.verification_status);
+}
+
+async function postRejectionLog(guild, config, member, modUser, reason, rejection, history) {
+  const channel = guild.channels.cache.get(config.channels.rejectedLogChannelId);
+  if (!channel) return;
+
+  const legacyPayload = { embeds: [embeds.buildRejectedLogEmbed(member, modUser, reason)] };
+  let payloads = [legacyPayload];
+  if (rejection) {
+    try {
+      payloads = embeds.buildRejectedLogMessages(member, rejection, history, config);
+    } catch (err) {
+      logger.error('Could not build rejected log cards — posting summary only:', { error: err.message });
+    }
+  }
+
+  const sentIds = [];
+  for (const payload of payloads) {
+    const sent = await channel.send(payload).catch(err => {
+      logger.warn('Failed to post rejected log: ' + err.message);
+      return null;
+    });
+    if (sent) sentIds.push(sent.id);
+  }
+
+  if (rejection && sentIds.length > 0) {
+    await rejectionRepo.setLogMessageIds(rejection.id, sentIds)
+      .catch(err => logger.warn('Could not save rejected log message ids: ' + err.message));
+  }
+}
+
+async function mod_showHistory(interaction, guildId, userId) {
+  const rejections = await rejectionRepo.getRejectionsForMember(guildId, userId).catch(() => []);
+  if (rejections.length === 0) {
+    return interaction.reply({ content: 'No rejection history found for this member.', flags: MessageFlags.Ephemeral });
+  }
+
+  await interaction.reply({
+    embeds:     [embeds.buildRejectionHistoryEmbed(userId, rejections)],
+    components: [components.buildRejectionHistorySelect(guildId, userId, rejections)],
+    flags:      MessageFlags.Ephemeral,
+  });
+}
+
+async function mod_historyView(interaction, parts) {
+  const guildId = parts[3];
+  const userId  = parts[4];
+
+  if (!isModerator(interaction)) {
+    return interaction.reply({ content: 'Mod panel is for moderators only.', flags: MessageFlags.Ephemeral });
+  }
+
+  const rejections = await rejectionRepo.getRejectionsForMember(guildId, userId).catch(() => []);
+  if (rejections.length === 0) {
+    return interaction.update({ content: 'No rejection history found for this member.', embeds: [], components: [] });
+  }
+
+  const picked = rejections.find(r => String(r.rejectionNo) === interaction.values[0]);
+  if (!picked) {
+    return interaction.update({
+      embeds:     [embeds.buildRejectionHistoryEmbed(userId, rejections)],
+      components: [components.buildRejectionHistorySelect(guildId, userId, rejections)],
+    });
+  }
+
+  const user = interaction.client.users.cache.get(userId)
+    ?? await interaction.client.users.fetch(userId).catch(() => null);
+
+  await interaction.update({
+    embeds:     [embeds.buildRejectionDetailEmbed(picked, getGuildConfig(guildId), { user })],
+    components: [components.buildRejectionHistorySelect(guildId, userId, rejections, String(picked.rejectionNo))],
+  });
 }
 
 // ============================================================
@@ -862,20 +988,36 @@ async function postToModQueue(interaction, guildId, userId, state) {
     const pendingRole = guild.roles.cache.get(config.roles.verificationPendingRoleId);
     if (pendingRole) await member.roles.add(pendingRole).catch(() => {});
 
+    const [otherGuildIds, subscribers, rejections] = await Promise.all([
+      memberRepo.getVerifiedInOtherGuilds(userId, guildId).catch(() => []),
+      modSubRepo.getEnabledSubscribers(guildId).catch(() => []),
+      rejectionRepo.getRejectionsForMember(guildId, userId).catch(err => {
+        logger.warn('Could not load rejection history for ' + userId + ': ' + err.message);
+        return [];
+      }),
+    ]);
+
     // Cross-server verification check
-    const otherGuildIds   = await memberRepo.getVerifiedInOtherGuilds(userId, guildId).catch(() => []);
     const crossVerifiedIn = otherGuildIds
       .map(gid => getGuildConfig(gid)?.guildName)
       .filter(Boolean);
 
     // Ping subscribed mods
-    const subscribers = await modSubRepo.getEnabledSubscribers(guildId).catch(() => []);
     const mentions = subscribers.map(s => `<@${s.discord_user_id}>`).join(' ');
+
+    // The card must always reach the queue, so a history-rendering bug falls back to the plain card
+    let queueEmbed;
+    try {
+      queueEmbed = embeds.buildModQueueEmbed(member, state, config, crossVerifiedIn, rejections);
+    } catch (err) {
+      logger.error('Mod queue card with rejection history failed — posting without it:', { error: err.message });
+      queueEmbed = embeds.buildModQueueEmbed(member, state, config, crossVerifiedIn);
+    }
 
     const modMsg = await modQueueChannel.send({
       content:    mentions || undefined,
-      embeds:     [embeds.buildModQueueEmbed(member, state, config, crossVerifiedIn)],
-      components: [components.buildModQueueButtons(guildId, userId)],
+      embeds:     [queueEmbed],
+      components: [components.buildModQueueButtons(guildId, userId, rejections.length)],
     });
 
     await updateState(guildId, userId, { modMessageId: modMsg.id });
@@ -884,7 +1026,8 @@ async function postToModQueue(interaction, guildId, userId, state) {
 
     const logChannel = guild.channels.cache.get(config.channels.logChannelId);
     if (logChannel) {
-      await logChannel.send({ content: 'Intro Submitted: ' + interaction.user.tag + ' — awaiting mod review' });
+      const resubmission = rejections.length > 0 ? ` (resubmission after ${rejections.length} rejection${rejections.length > 1 ? 's' : ''})` : '';
+      await logChannel.send({ content: 'Intro Submitted: ' + interaction.user.tag + ' — awaiting mod review' + resubmission });
     }
 
     logger.info('Mod queue entry created for ' + interaction.user.tag + ' in ' + guild.name);
@@ -1169,6 +1312,15 @@ async function modal_saveVerifSettings(interaction, parts) {
     return interaction.reply({ content: '❌ Invalid hours — enter a positive number (minimum 1).', flags: MessageFlags.Ephemeral });
   }
 
+  const retentionRaw  = interaction.fields.getTextInputValue('rejectionRetentionDays').trim();
+  const retentionDays = /^\d{1,4}$/.test(retentionRaw) ? parseInt(retentionRaw, 10) : NaN;
+  if (isNaN(retentionDays) || retentionDays > MAX_RETENTION_DAYS) {
+    return interaction.reply({
+      content: `❌ Invalid retention — enter whole days between 0 (keep forever) and ${MAX_RETENTION_DAYS}.`,
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
   const config     = getGuildConfig(guildId);
   const dbSettings = await settingsRepo.getVerifSettings(guildId).catch(() => null);
   const current    = dbSettings ?? config?.verificationSettings ?? {};
@@ -1177,11 +1329,16 @@ async function modal_saveVerifSettings(interaction, parts) {
     reminderHours:  reminderHoursRaw,
     autoKickHours:  autoKickHoursRaw,
     kickInviteLink: inviteLink,
+    rejectionRetentionDays: retentionDays,
   };
   await settingsRepo.saveVerifSettings(guildId, updated);
   if (config) config.verificationSettings = updated;
 
+  const retentionChanged = (current.rejectionRetentionDays ?? 0) !== retentionDays;
   await interaction.reply({
+    content: retentionChanged && retentionDays > 0
+      ? `⚠️ Rejected submissions older than **${retentionDays} days** will be permanently deleted at the next sweep (within 30 minutes), including their rejected-log copies.`
+      : undefined,
     embeds:     [embeds.buildVerifSettingsEmbed(updated)],
     components: [components.buildVerifSettingsComponents(guildId, updated)],
     flags:      MessageFlags.Ephemeral,
