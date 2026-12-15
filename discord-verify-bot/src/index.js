@@ -11,7 +11,7 @@
 
 require('dotenv').config(); // .env file padhta hai
 
-const { Client, GatewayIntentBits, Partials } = require('discord.js');
+const { Client, GatewayIntentBits, Partials, Options } = require('discord.js');
 const fs   = require('fs');
 const path = require('path');
 const logger = require('./utils/logger');
@@ -53,6 +53,17 @@ const client = new Client({
     Partials.User,
     Partials.GuildMember,
   ],
+  // discord.js keeps up to 200 messages per channel and never sweeps them by default.
+  // Every reminder DM stays cached in that member's DM channel, so memory grew ~5 MB/day.
+  // No code reads the message cache: panel and mod-queue messages are loaded with
+  // messages.fetch(id), which falls back to the API when the message isn't cached.
+  sweepers: {
+    ...Options.DefaultSweeperSettings,
+    messages: {
+      interval: 3_600, // every hour
+      lifetime: 1_800, // drop cached messages older than 30 minutes
+    },
+  },
 });
 
 // ---- Auto-load all event files ----
@@ -86,6 +97,7 @@ const embeds       = require('./utils/embeds');
 const components   = require('./utils/components');
 const { purgeExpiredRejections } = require('./utils/rejectionPurge');
 const { sendRejectionReminders } = require('./utils/rejectionReminder');
+const { getReminderStopDays, areReminderButtonsEnabled } = require('./utils/reminderWindow');
 
 client.once('clientReady', async () => {
   // Load persisted settings from DB into in-memory config cache
@@ -155,9 +167,14 @@ client.once('clientReady', async () => {
 
       const pendingRoleId = config.roles?.verificationPendingRoleId;
 
-      // Reminder pass
+      // Reminder pass (regular reminders, then the one reminder owed after a member's snooze ends)
       if (vs.reminderEnabled && vs.reminderHours > 0) {
-        const rows = await memberRepo.getMembersNeedingReminder(guildId, vs.reminderHours).catch(() => []);
+        const regularRows = await memberRepo.getMembersNeedingReminder(guildId, vs.reminderHours, getReminderStopDays(vs)).catch(() => []);
+        const snoozeRows  = await memberRepo.getMembersNeedingSnoozeReminder(guildId).catch(() => []);
+        const rows = [
+          ...regularRows.map(r => ({ ...r, afterSnooze: false })),
+          ...snoozeRows.map(r => ({ ...r, afterSnooze: true })),
+        ];
         for (const row of rows) {
           try {
             const member = await guild.members.fetch(row.discord_user_id).catch(() => null);
@@ -176,10 +193,16 @@ client.once('clientReady', async () => {
               continue;
             }
             await member.user.send({
-              embeds: [embeds.buildReminderDMEmbed(guild.name, vs.autoKickEnabled, vs.autoKickHours)],
+              embeds: [embeds.buildReminderDMEmbed(guild.name, vs.autoKickEnabled, vs.autoKickHours, vs)],
+              components: areReminderButtonsEnabled(vs) ? [components.buildReminderDMButtons(guildId)] : [],
             }).catch(() => {});
-            await memberRepo.markReminderSent(row.discord_user_id, guildId);
-            logger.info(`Verification reminder sent to ${row.discord_user_id} in ${guildId}`);
+            if (row.afterSnooze) {
+              await memberRepo.markSnoozeReminderSent(row.discord_user_id, guildId);
+              logger.info(`Post-snooze verification reminder sent to ${row.discord_user_id} in ${guildId}`);
+            } else {
+              await memberRepo.markReminderSent(row.discord_user_id, guildId);
+              logger.info(`Verification reminder sent to ${row.discord_user_id} in ${guildId}`);
+            }
           } catch (err) {
             logger.error(`Reminder failed for ${row.discord_user_id}:`, { error: err.message });
           }

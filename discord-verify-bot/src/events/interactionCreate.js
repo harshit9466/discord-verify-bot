@@ -13,6 +13,7 @@ const eventRepo   = require('../db/eventRepository');
 const modSubRepo    = require('../db/modSubscriberRepository');
 const statsRepo     = require('../db/statsRepository');
 const settingsRepo  = require('../db/settingsRepository');
+const { parseReminderStopDays, areReminderButtonsEnabled, parseSnoozeDays } = require('../utils/reminderWindow');
 const rejectionRepo = require('../db/rejectionRepository');
 const reviewLog     = require('../review/reviewLogHandlers');
 const { isModerator } = require('../utils/permissions');
@@ -78,6 +79,7 @@ async function handleButton(interaction, parts) {
   else if (action === 'mod')     await mod_action(interaction, parts);
   else if (action === 'panel')   await panel_action(interaction, parts);
   else if (action === 'rl')      await reviewLog.handleButton(interaction, parts);
+  else if (action === 'remind')  await remind_action(interaction, parts);
 }
 
 async function handleSelectMenu(interaction, parts) {
@@ -99,6 +101,9 @@ async function handleModalSubmit(interaction, parts) {
   else if (parts[1] === 'modal' && parts[2] === 'verifSettings') await modal_saveVerifSettings(interaction, parts);
   else if (parts[1] === 'modal' && parts[2] === 'editConfig')    await modal_saveConfig(interaction, parts);
   else if (parts[1] === 'rl')                                    await reviewLog.handleModal(interaction, parts);
+  else if (parts[1] === 'modal' && parts[2] === 'snooze')        await remind_snoozeSubmit(interaction, parts);
+  else if (parts[1] === 'modal' && parts[2] === 'reminderMsg')   await modal_saveReminderMessage(interaction, parts);
+  else if (parts[1] === 'modal' && parts[2] === 'rejectionSettings') await modal_saveRejectionSettings(interaction, parts);
 }
 
 // ============================================================
@@ -1215,7 +1220,11 @@ async function panel_action(interaction, parts) {
   else if (sub === 'stg-reminder')   await panel_toggleSetting(interaction, guildId, 'reminderEnabled');
   else if (sub === 'stg-kick')       await panel_toggleSetting(interaction, guildId, 'autoKickEnabled');
   else if (sub === 'stg-invite')     await panel_toggleSetting(interaction, guildId, 'kickInviteEnabled');
+  else if (sub === 'stg-dm-buttons') await panel_toggleSetting(interaction, guildId, 'reminderButtonsEnabled', areReminderButtonsEnabled);
   else if (sub === 'stg-edit')       await panel_editSettings(interaction, guildId);
+  else if (sub === 'stg-preview')    await panel_previewReminder(interaction, guildId);
+  else if (sub === 'stg-edit-msg')   await panel_editReminderMessage(interaction, guildId);
+  else if (sub === 'stg-rejected')   await panel_editRejectionSettings(interaction, guildId);
   else if (sub === 'stg-mods-role')  await panel_setModsRole(interaction, guildId);
   else if (sub === 'mods-role-sel')  await panel_saveModsRole(interaction, guildId);
   else if (sub === 'timerange')     await panel_timeRange(interaction, guildId);
@@ -1330,9 +1339,13 @@ async function panel_notifyAllUnverified(interaction, guildId) {
           ?? await guild.members.fetch(row.discord_user_id).catch(() => null);
         if (!discordMember) { skipped++; continue; }
         if (pendingRoleId && discordMember.roles.cache.has(pendingRoleId)) { skipped++; continue; }
+        // Member stopped or snoozed their own reminders from the DM buttons — respect that here too
+        if (row.reminders_stopped_at) { skipped++; continue; }
+        if (row.reminders_snoozed_until && new Date(row.reminders_snoozed_until) > new Date()) { skipped++; continue; }
 
         await discordMember.user.send({
-          embeds: [embeds.buildReminderDMEmbed(guild.name, vs.autoKickEnabled, vs.autoKickHours)],
+          embeds: [embeds.buildReminderDMEmbed(guild.name, vs.autoKickEnabled, vs.autoKickHours, vs)],
+          components: areReminderButtonsEnabled(vs) ? [components.buildReminderDMButtons(guildId)] : [],
         });
         await memberRepo.markReminderSent(row.discord_user_id, guildId);
         sent++;
@@ -1347,7 +1360,7 @@ async function panel_notifyAllUnverified(interaction, guildId) {
         `📢 **Notification Complete**`,
         `✅ Sent: **${sent}**`,
         `❌ Failed (DMs closed): **${failed}**`,
-        `⏭️ Skipped (not in server or pending review): **${skipped}**`,
+        `⏭️ Skipped (not in server, pending review, or stopped/snoozed their reminders): **${skipped}**`,
       ].join('\n'),
     });
   } catch (err) {
@@ -1395,22 +1408,23 @@ async function panel_showSettings(interaction, guildId) {
   const settings   = dbSettings ?? config?.verificationSettings ?? {};
   await interaction.reply({
     embeds:     [embeds.buildVerifSettingsEmbed(settings)],
-    components: [components.buildVerifSettingsComponents(guildId, settings)],
+    components: components.buildVerifSettingsComponents(guildId, settings),
     flags:      MessageFlags.Ephemeral,
   });
 }
 
-async function panel_toggleSetting(interaction, guildId, key) {
+// readCurrent: settings whose default is ON (e.g. reminderButtonsEnabled) pass their own reader
+async function panel_toggleSetting(interaction, guildId, key, readCurrent = s => Boolean(s[key])) {
   const config     = getGuildConfig(guildId);
   const dbSettings = await settingsRepo.getVerifSettings(guildId).catch(() => null);
   const current    = dbSettings ?? config?.verificationSettings ?? {};
-  const updated    = { ...current, [key]: !current[key] };
+  const updated    = { ...current, [key]: !readCurrent(current) };
   await settingsRepo.saveVerifSettings(guildId, updated);
   // Keep in-memory cache in sync so scheduled job picks up changes immediately
   if (config) config.verificationSettings = updated;
   await interaction.update({
     embeds:     [embeds.buildVerifSettingsEmbed(updated)],
-    components: [components.buildVerifSettingsComponents(guildId, updated)],
+    components: components.buildVerifSettingsComponents(guildId, updated),
   });
 }
 
@@ -1451,6 +1465,64 @@ async function panel_editSettings(interaction, guildId) {
   await interaction.showModal(components.buildVerifSettingsModal(guildId, settings));
 }
 
+/**
+ * Mod ko ephemeral preview dikhata hai — exactly what unverified members get (buttons disabled).
+ */
+function buildReminderPreview(interaction, guildId, settings, note) {
+  const guildName = interaction.guild?.name ?? interaction.client.guilds.cache.get(guildId)?.name ?? 'this server';
+  return {
+    content: note,
+    embeds: [embeds.buildReminderDMEmbed(guildName, settings.autoKickEnabled, settings.autoKickHours, settings)],
+    components: areReminderButtonsEnabled(settings) ? [components.buildReminderDMButtons(guildId, { disabled: true })] : [],
+    flags: MessageFlags.Ephemeral,
+  };
+}
+
+async function panel_previewReminder(interaction, guildId) {
+  const config     = getGuildConfig(guildId);
+  const dbSettings = await settingsRepo.getVerifSettings(guildId).catch(() => null);
+  const settings   = dbSettings ?? config?.verificationSettings ?? {};
+  await interaction.reply(buildReminderPreview(interaction, guildId, settings,
+    '👁️ **Preview** — this is the reminder DM unverified members get. Buttons are disabled here.'));
+}
+
+async function panel_editReminderMessage(interaction, guildId) {
+  const config     = getGuildConfig(guildId);
+  const dbSettings = await settingsRepo.getVerifSettings(guildId).catch(() => null);
+  const settings   = dbSettings ?? config?.verificationSettings ?? {};
+  await interaction.showModal(components.buildReminderMessageModal(guildId, settings, {
+    title:   embeds.DEFAULT_REMINDER_TITLE,
+    message: embeds.DEFAULT_REMINDER_MESSAGE,
+  }));
+}
+
+async function modal_saveReminderMessage(interaction, parts) {
+  const guildId = parts[3];
+
+  if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageRoles) &&
+      !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+    return interaction.reply({ content: 'Mod panel is for moderators only.', flags: MessageFlags.Ephemeral });
+  }
+
+  const title   = interaction.fields.getTextInputValue('reminderTitle').trim();
+  const message = interaction.fields.getTextInputValue('reminderMessage').trim();
+
+  const config     = getGuildConfig(guildId);
+  const dbSettings = await settingsRepo.getVerifSettings(guildId).catch(() => null);
+  const current    = dbSettings ?? config?.verificationSettings ?? {};
+  const updated    = { ...current };
+  // Blank or unchanged default = store nothing, so future default text changes still apply
+  if (title && title !== embeds.DEFAULT_REMINDER_TITLE)       updated.reminderTitle = title;   else delete updated.reminderTitle;
+  if (message && message !== embeds.DEFAULT_REMINDER_MESSAGE) updated.reminderMessage = message; else delete updated.reminderMessage;
+
+  await settingsRepo.saveVerifSettings(guildId, updated);
+  if (config) config.verificationSettings = updated;
+  logger.info(`Reminder message updated by ${interaction.user.tag} in ${guildId}`);
+
+  await interaction.reply(buildReminderPreview(interaction, guildId, updated,
+    '✅ **Reminder message saved.** Here\'s how it looks now:'));
+}
+
 async function modal_saveVerifSettings(interaction, parts) {
   const guildId = parts[3];
 
@@ -1465,6 +1537,47 @@ async function modal_saveVerifSettings(interaction, parts) {
 
   if (isNaN(reminderHoursRaw) || reminderHoursRaw < 1 || isNaN(autoKickHoursRaw) || autoKickHoursRaw < 1) {
     return interaction.reply({ content: '❌ Invalid hours — enter a positive number (minimum 1).', flags: MessageFlags.Ephemeral });
+  }
+
+  const reminderStop = parseReminderStopDays(interaction.fields.getTextInputValue('reminderStopDays'), reminderHoursRaw);
+  if (reminderStop.error) {
+    return interaction.reply({ content: reminderStop.error, flags: MessageFlags.Ephemeral });
+  }
+
+  const config     = getGuildConfig(guildId);
+  const dbSettings = await settingsRepo.getVerifSettings(guildId).catch(() => null);
+  const current    = dbSettings ?? config?.verificationSettings ?? {};
+  const updated    = {
+    ...current,
+    reminderHours:    reminderHoursRaw,
+    reminderStopDays: reminderStop.value,
+    autoKickHours:    autoKickHoursRaw,
+    kickInviteLink:   inviteLink,
+  };
+  await settingsRepo.saveVerifSettings(guildId, updated);
+  if (config) config.verificationSettings = updated;
+
+  await interaction.reply({
+    embeds:     [embeds.buildVerifSettingsEmbed(updated)],
+    components: components.buildVerifSettingsComponents(guildId, updated),
+    flags:      MessageFlags.Ephemeral,
+  });
+}
+
+// Rejected-member settings live in their own modal: the main settings modal is already at
+// Discord's limit of 5 inputs.
+async function panel_editRejectionSettings(interaction, guildId) {
+  const config     = getGuildConfig(guildId);
+  const dbSettings = await settingsRepo.getVerifSettings(guildId).catch(() => null);
+  const settings   = dbSettings ?? config?.verificationSettings ?? {};
+  await interaction.showModal(components.buildRejectionSettingsModal(guildId, settings));
+}
+
+async function modal_saveRejectionSettings(interaction, parts) {
+  const guildId = parts[3];
+
+  if (!isModerator(interaction)) {
+    return interaction.reply({ content: 'Mod panel is for moderators only.', flags: MessageFlags.Ephemeral });
   }
 
   const retentionRaw  = interaction.fields.getTextInputValue('rejectionRetentionDays').trim();
@@ -1488,14 +1601,7 @@ async function modal_saveVerifSettings(interaction, parts) {
   const config     = getGuildConfig(guildId);
   const dbSettings = await settingsRepo.getVerifSettings(guildId).catch(() => null);
   const current    = dbSettings ?? config?.verificationSettings ?? {};
-  const updated    = {
-    ...current,
-    reminderHours:  reminderHoursRaw,
-    autoKickHours:  autoKickHoursRaw,
-    kickInviteLink: inviteLink,
-    rejectionRetentionDays: retentionDays,
-    rejectionReminderDays:  reminderDays,
-  };
+  const updated    = { ...current, rejectionRetentionDays: retentionDays, rejectionReminderDays: reminderDays };
   await settingsRepo.saveVerifSettings(guildId, updated);
   if (config) config.verificationSettings = updated;
 
@@ -1504,14 +1610,79 @@ async function modal_saveVerifSettings(interaction, parts) {
     warnings.push(`⚠️ Rejected submissions older than **${retentionDays} days** will be permanently deleted at the next sweep (within 30 minutes), including their rejected-log copies.`);
   }
   if ((current.rejectionReminderDays ?? 0) !== reminderDays && reminderDays > 0) {
-    warnings.push(`📬 Members rejected **${reminderDays}–${reminderDays + REMINDER_WINDOW_DAYS} days** ago who still haven't resubmitted will get one reminder DM from the next sweep (up to 25 per 30 minutes).`);
+    warnings.push(`📬 Members rejected **${reminderDays}–${reminderDays + REMINDER_WINDOW_DAYS} days** ago who still haven't resubmitted will get one reminder DM from the next sweep (up to 25 per 30 minutes). Members who pressed Stop or Snooze on a reminder are skipped.`);
   }
 
   await interaction.reply({
-    content: warnings.length > 0 ? warnings.join('\n') : undefined,
+    content:    warnings.length > 0 ? warnings.join('\n') : undefined,
     embeds:     [embeds.buildVerifSettingsEmbed(updated)],
-    components: [components.buildVerifSettingsComponents(guildId, updated)],
+    components: components.buildVerifSettingsComponents(guildId, updated),
     flags:      MessageFlags.Ephemeral,
+  });
+}
+
+// ============================================================
+// REMINDER DM BUTTONS (member side, in DMs)
+// customId: verif:remind:{action}:{guildId}
+// ============================================================
+
+async function remind_action(interaction, parts) {
+  const sub       = parts[2];
+  const guildId   = parts[3];
+  const userId    = interaction.user.id;
+  const guildName = interaction.client.guilds.cache.get(guildId)?.name ?? 'the server';
+
+  if (sub === 'stop') {
+    const stopped = await memberRepo.stopReminders(userId, guildId);
+    if (stopped) {
+      await eventRepo.logEvent(userId, guildId, 'REMINDERS_STOPPED').catch(() => {});
+      logger.info(`Member ${userId} stopped verification reminders in ${guildId}`);
+    }
+    await interaction.update({
+      content: `🔕 Done — you won't get any more verification reminders from **${guildName}**. You can still verify any time from the server's verify channel.`,
+      components: [],
+    });
+  }
+  else if (sub === 'snooze') {
+    await remind_applySnooze(interaction, guildId, parts[4], guildName);
+  }
+  else if (sub === 'snoozecustom') {
+    await interaction.showModal(components.buildSnoozeModal(guildId));
+  }
+}
+
+async function remind_snoozeSubmit(interaction, parts) {
+  const guildId   = parts[3];
+  const guildName = interaction.client.guilds.cache.get(guildId)?.name ?? 'the server';
+  await remind_applySnooze(interaction, guildId, interaction.fields.getTextInputValue('days'), guildName);
+}
+
+async function remind_applySnooze(interaction, guildId, rawDays, guildName) {
+  const userId = interaction.user.id;
+  const parsed = parseSnoozeDays(rawDays);
+  if (parsed.error) {
+    return interaction.reply({ content: `❌ ${parsed.error}`, flags: MessageFlags.Ephemeral });
+  }
+
+  const until = await memberRepo.snoozeReminders(userId, guildId, parsed.value);
+  // Modal submits from a DM button can update that DM; anything else gets a reply
+  const respond = payload => (interaction.isButton() || interaction.isFromMessage?.())
+    ? interaction.update(payload)
+    : interaction.reply(payload);
+
+  if (!until) {
+    return respond({
+      content: `You're not getting verification reminders from **${guildName}** anymore, so there's nothing to snooze.`,
+      components: [],
+    });
+  }
+
+  await eventRepo.logEvent(userId, guildId, 'REMINDERS_SNOOZED', { notes: `${parsed.value} day(s)` }).catch(() => {});
+  logger.info(`Member ${userId} snoozed verification reminders in ${guildId} for ${parsed.value} day(s)`);
+  const ts = Math.floor(new Date(until).getTime() / 1000);
+  await respond({
+    content: `😴 Snoozed — no reminders from **${guildName}** for **${parsed.value} day${parsed.value === 1 ? '' : 's'}**. You'll get one last reminder <t:${ts}:R> (<t:${ts}:f>). You can still verify any time.`,
+    components: [],
   });
 }
 

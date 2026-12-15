@@ -108,6 +108,8 @@ async function getReminderCandidates(guildId, afterDays, lookbackDays, limit) {
     JOIN members m ON m.guild_id = r.guild_id AND m.discord_user_id = r.discord_user_id
     WHERE m.verification_status = 'REJECTED'
       AND (m.last_left_at IS NULL OR m.last_joined_at >= m.last_left_at)
+      AND m.reminders_stopped_at IS NULL
+      AND (m.reminders_snoozed_until IS NULL OR m.reminders_snoozed_until <= NOW())
       AND r.reminded_at IS NULL
       AND r.rejected_at < NOW() - ($2::int * INTERVAL '1 day')
       AND r.rejected_at > NOW() - (($2::int + $3::int) * INTERVAL '1 day')
