@@ -563,7 +563,6 @@ function buildRejectedLogEmbed(member, modUser, reason) {
  */
 function buildRejectionDetailEmbed(rejection, config, { user = null } = {}) {
   const submission = rejection.submission;
-  const intro      = submission?.intro ?? {};
   const isRepeat   = rejection.rejectionNo >= 2;
 
   const embed = new EmbedBuilder()
@@ -593,11 +592,22 @@ function buildRejectionDetailEmbed(rejection, config, { user = null } = {}) {
     return embed;
   }
 
+  addSubmissionFields(embed, submission, config);
+  return embed;
+}
+
+/**
+ * Profile, how-found, introduction, kinks, limits and roles of a stored submission
+ * ({ intro, contentPreference, selectedRoles }). Shared by the rejection viewer and the member dossier.
+ */
+function addSubmissionFields(embed, submission, config) {
+  const intro = submission?.intro ?? {};
+
   const profileLines = [
     `**Name:** ${intro.displayName || '_Not provided_'}`,
     `**Age:** ${intro.age || '_Not provided_'}`,
     intro.location ? `**Location:** ${intro.location}` : null,
-    `**Content:** ${PREF_LABELS[submission.contentPreference] ?? '_Not set_'}`,
+    `**Content:** ${PREF_LABELS[submission?.contentPreference] ?? '_Not set_'}`,
   ].filter(Boolean).join('\n');
 
   embed.addFields(
@@ -608,10 +618,8 @@ function buildRejectionDetailEmbed(rejection, config, { user = null } = {}) {
   if (intro.kinks)      addFieldWithinBudget(embed, '🔗 Kinks', intro.kinks);
   if (intro.hardLimits) addFieldWithinBudget(embed, '🚫 Hard Limits', intro.hardLimits);
 
-  const roleLines = buildRoleLines(submission.selectedRoles, config);
+  const roleLines = buildRoleLines(submission?.selectedRoles, config);
   if (roleLines) addFieldWithinBudget(embed, '🏷️ Selected Roles', roleLines);
-
-  return embed;
 }
 
 /**
@@ -889,6 +897,8 @@ module.exports = {
   buildRejectedLogMessages,
   buildRejectionDetailEmbed,
   buildRejectionHistoryEmbed,
+  addSubmissionFields,
+  clip,
   buildModPanelEmbed,
   buildRejectionStatsEmbed,
   buildReminderDMEmbed,
