@@ -98,7 +98,7 @@ async function getPurgeCandidates(guildId, retentionDays, limit) {
 // reminded yet. The lookback keeps a freshly enabled reminder from DMing members rejected months ago.
 async function getReminderCandidates(guildId, afterDays, lookbackDays, limit) {
   const { rows } = await pool.query(`
-    SELECT r.id, r.discord_user_id, r.reason, r.rejected_at
+    SELECT r.id, r.discord_user_id, r.reason, r.rejected_at, (r.submission IS NOT NULL) AS has_submission
     FROM (
       SELECT DISTINCT ON (discord_user_id) *
       FROM verification_rejections
@@ -119,6 +119,7 @@ async function getReminderCandidates(guildId, afterDays, lookbackDays, limit) {
     userId:     r.discord_user_id,
     reason:     r.reason,
     rejectedAt: new Date(r.rejected_at),
+    hasSubmission: r.has_submission,
   }));
 }
 

@@ -143,19 +143,67 @@ async function step_begin(interaction, parts) {
     }
   }
 
+  const source = await findPrefillSource(guildId, userId);
+  if (source) {
+    // Already mid-edit: show the menu again with their unsaved changes instead of resetting them
+    const current = state?.step === STEPS.EDIT_MENU ? state : await restoreRejectedSubmission(guildId, userId, source);
+
+    if (current.step === STEPS.RULES) {
+      return sendStartStep(interaction, {
+        embeds:     [embeds.buildRulesEmbed(config), embeds.buildPrefillNoticeEmbed(source, { rulesFirst: true })],
+        components: [components.buildRulesButtons(guildId, userId)],
+      });
+    }
+    return sendStartStep(interaction, {
+      embeds:     [embeds.buildPrefillNoticeEmbed(source), embeds.buildEditMenuEmbed(current, config)],
+      components: components.buildEditMenuButtons(guildId, userId, config),
+    });
+  }
+
   await initState(guildId, userId);
   await updateState(guildId, userId, { step: STEPS.RULES });
 
-  const payload = {
+  await sendStartStep(interaction, {
     embeds:     [embeds.buildRulesEmbed(config)],
     components: [components.buildRulesButtons(guildId, userId)],
-  };
+  });
+}
 
+async function sendStartStep(interaction, payload) {
   if (interaction.inGuild()) {
     await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral });
   } else {
     await interaction.update(payload);
   }
+}
+
+// The member's latest rejection, if they are still waiting to resubmit and its answers were archived
+// (a retention purge removes them — then they simply start fresh).
+async function findPrefillSource(guildId, userId) {
+  const dbMember = await memberRepo.findMember(userId, guildId).catch(() => null);
+  if (dbMember?.verification_status !== 'REJECTED') return null;
+
+  const rejections = await rejectionRepo.getRejectionsForMember(guildId, userId).catch(() => []);
+  const latest = rejections.at(-1);
+  return latest?.submission?.intro ? latest : null;
+}
+
+// Fresh row (no old card id, no half-finished edit queue) filled with the rejected answers. A rejection
+// for ignoring the rules sends them through the rules screen first; anything else lands on the edit menu.
+async function restoreRejectedSubmission(guildId, userId, rejection) {
+  const answers    = rejection.submission;
+  const rulesFirst = rejection.reasonCode === 'rules';
+
+  await initState(guildId, userId);
+  return updateState(guildId, userId, {
+    step:                  rulesFirst ? STEPS.RULES : STEPS.EDIT_MENU,
+    rulesAgreed:           !rulesFirst,
+    intro:                 answers.intro,
+    contentPreference:     answers.contentPreference ?? null,
+    selectedRoles:         answers.selectedRoles ?? {},
+    previousIntro:         answers.intro,
+    previousSelectedRoles: answers.selectedRoles ?? {},
+  });
 }
 
 // ============================================================
@@ -365,6 +413,15 @@ async function step_rules(interaction, parts) {
         embeds.buildErrorEmbed('You must agree to the rules to access this server.'),
       ],
       components: [components.buildRulesButtons(guildId, userId)],
+    });
+  }
+
+  // Pre-filled from a rejected submission: rules re-accepted, so go back to the saved answers, not the full flow
+  if (state.step === STEPS.RULES && state.intro) {
+    const menuState = await updateState(guildId, userId, { step: STEPS.EDIT_MENU, rulesAgreed: true });
+    return interaction.update({
+      embeds:     [embeds.buildEditMenuEmbed(menuState, config)],
+      components: components.buildEditMenuButtons(guildId, userId, config),
     });
   }
 
@@ -834,7 +891,9 @@ async function mod_rejectReason(interaction, parts) {
 
     // All remaining ops are independent — run in parallel
     await Promise.all([
-      member.user.send({ embeds: [embeds.buildRejectedEmbed(reason)] }).catch(() => {}),
+      member.user.send({
+        embeds: [embeds.buildRejectedEmbed(reason, { prefill: Boolean(rejection?.submission?.intro) })],
+      }).catch(() => {}),
 
       interaction.message.delete().catch(err =>
         logger.warn('Could not delete mod queue message: ' + err.message)

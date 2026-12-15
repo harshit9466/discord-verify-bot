@@ -300,22 +300,44 @@ function buildApprovedEmbed(guildName, roleName) {
 /**
  * Rejection DM — user ko rejection ke saath reason milta hai
  */
-function buildRejectedEmbed(reason) {
+function buildRejectedEmbed(reason, { prefill = false } = {}) {
+  const next = prefill
+    ? 'Head back to the server and click **🔐 Start Verification** — your previous answers will be pre-filled, so you only need to fix what’s mentioned above.'
+    : 'Please go back to the server and restart the verification process, keeping the above in mind.';
+
   return new EmbedBuilder()
     .setColor(COLORS.RED)
     .setTitle('❌ Verification Needs Attention')
     .setDescription(
       `A moderator reviewed your introduction and needs more information.\n\n` +
       `**Reason:** ${reason}\n\n` +
-      `Please go back to the server and restart the verification process, keeping the above in mind.`
+      next
     )
     .setTimestamp();
 }
 
 /**
+ * Shown above a member's pre-filled answers when they come back after a rejection
+ */
+function buildPrefillNoticeEmbed(rejection, { rulesFirst = false } = {}) {
+  const next = rulesFirst
+    ? 'Please read and accept the rules again — then you’ll land on your saved answers.'
+    : 'Everything you wrote is filled in below. Change what the reason points to, then press **Submit**.';
+
+  return new EmbedBuilder()
+    .setColor(COLORS.ORANGE)
+    .setTitle('↩️ Your previous answers are saved')
+    .setDescription(
+      `Your last submission was rejected <t:${rejectionUnix(rejection)}:R>.\n` +
+      `**Reason:** ${clip(rejection.reason, 600)}\n\n` +
+      next
+    );
+}
+
+/**
  * Reminder DM for a member who was rejected and has not resubmitted
  */
-function buildRejectionReminderEmbed(guildName, reason, rejectedAt) {
+function buildRejectionReminderEmbed(guildName, reason, rejectedAt, { prefill = false } = {}) {
   return new EmbedBuilder()
     .setColor(COLORS.ORANGE)
     .setTitle('📬 Your verification is still waiting')
@@ -324,7 +346,7 @@ function buildRejectionReminderEmbed(guildName, reason, rejectedAt) {
       `and needs a few changes.\n\n` +
       `**Reason:** ${clip(reason, 800)}\n\n` +
       `You can still fix it — head back to the server, click **🔐 Start Verification** in the verify channel ` +
-      `and resubmit with those changes.`
+      (prefill ? `(your previous answers will be pre-filled) and resubmit with those changes.` : `and resubmit with those changes.`)
     )
     .setTimestamp();
 }
@@ -950,6 +972,7 @@ module.exports = {
   buildRejectionHistoryEmbed,
   addSubmissionFields,
   buildRejectionReminderEmbed,
+  buildPrefillNoticeEmbed,
   clip,
   buildModPanelEmbed,
   buildRejectionStatsEmbed,

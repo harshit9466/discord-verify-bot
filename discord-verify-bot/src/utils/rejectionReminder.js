@@ -21,7 +21,7 @@ async function sendRejectionReminders(guild, afterDays) {
     if (!member) continue;
 
     await member.user.send({
-      embeds: [embeds.buildRejectionReminderEmbed(guild.name, candidate.reason, candidate.rejectedAt)],
+      embeds: [embeds.buildRejectionReminderEmbed(guild.name, candidate.reason, candidate.rejectedAt, { prefill: candidate.hasSubmission })],
     }).then(() => { sent++; }).catch(() => {});
   }
 
