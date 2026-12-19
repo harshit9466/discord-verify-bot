@@ -98,6 +98,7 @@ const components   = require('./utils/components');
 const { purgeExpiredRejections } = require('./utils/rejectionPurge');
 const { sendRejectionReminders } = require('./utils/rejectionReminder');
 const { getReminderStopDays, areReminderButtonsEnabled } = require('./utils/reminderWindow');
+const { runWeeklyRoleCheck } = require('./roleCheck/roleCheckWeekly');
 
 client.once('clientReady', async () => {
   // Load persisted settings from DB into in-memory config cache
@@ -251,6 +252,20 @@ client.once('clientReady', async () => {
   };
 
   setInterval(runVerifJob, 30 * 60 * 1000);
+
+  // --- Job 3: Weekly role check report (checked every 15 min; posts once per scheduled slot) ---
+  const runRoleCheckJob = async () => {
+    for (const guildId of getAllConfiguredGuilds()) {
+      const config = getGuildConfig(guildId);
+      const guild  = client.guilds.cache.get(guildId);
+      if (!config || !guild) continue;
+      await runWeeklyRoleCheck(guild, config).catch(err =>
+        logger.error(`Weekly role check failed for guild ${guildId}:`, { error: err.message })
+      );
+    }
+  };
+  setInterval(runRoleCheckJob, 15 * 60 * 1000);
+  runRoleCheckJob().catch(err => logger.error('Initial weekly role check failed:', { error: err.message }));
   // Run once on startup so recently overdue members aren't missed after a restart
   runVerifJob().catch(err => logger.error('Initial verif job failed:', { error: err.message }));
 });

@@ -498,6 +498,10 @@ function buildModPanelComponents(guildId) {
       .setCustomId(`verif:panel:search:${guildId}`)
       .setLabel('🔎 Search')
       .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(`verif:panel:rolecheck:${guildId}`)
+      .setLabel('🩹 Role Check')
+      .setStyle(ButtonStyle.Secondary),
   );
 
   const row3 = new ActionRowBuilder().addComponents(

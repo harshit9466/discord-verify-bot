@@ -16,6 +16,7 @@ const settingsRepo  = require('../db/settingsRepository');
 const { parseReminderStopDays, areReminderButtonsEnabled, parseSnoozeDays } = require('../utils/reminderWindow');
 const rejectionRepo = require('../db/rejectionRepository');
 const reviewLog     = require('../review/reviewLogHandlers');
+const roleCheck     = require('../roleCheck/roleCheckHandlers');
 const { isModerator } = require('../utils/permissions');
 const { withReviewLock } = require('../db/reviewLock');
 const reviewRepo = require('../db/reviewLogRepository');
@@ -79,6 +80,7 @@ async function handleButton(interaction, parts) {
   else if (action === 'mod')     await mod_action(interaction, parts);
   else if (action === 'panel')   await panel_action(interaction, parts);
   else if (action === 'rl')      await reviewLog.handleButton(interaction, parts);
+  else if (action === 'rc')      await roleCheck.handleButton(interaction, parts);
   else if (action === 'remind')  await remind_action(interaction, parts);
 }
 
@@ -88,6 +90,7 @@ async function handleSelectMenu(interaction, parts) {
   else if (parts[1] === 'panel')         await panel_action(interaction, parts);
   else if (parts[1] === 'mod' && parts[2] === 'histview') await mod_historyView(interaction, parts);
   else if (parts[1] === 'rl')            await reviewLog.handleSelect(interaction, parts);
+  else if (parts[1] === 'rc')            await roleCheck.handleSelect(interaction, parts);
 }
 
 async function handleRoleSelectMenu(interaction, parts) {
@@ -1234,6 +1237,7 @@ async function panel_action(interaction, parts) {
   else if (sub === 'cleanupleft')   await cmd_cleanupLeft(interaction, guildId);
   else if (sub === 'fix-desync')    await panel_fixDesync(interaction, guildId);
   else if (sub === 'search')        await reviewLog.panel_openLauncher(interaction, guildId);
+  else if (sub === 'rolecheck')     await roleCheck.panel_openLauncher(interaction, guildId);
 }
 
 async function panel_refresh(interaction, guildId) {
