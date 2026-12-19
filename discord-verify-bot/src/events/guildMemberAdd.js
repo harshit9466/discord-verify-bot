@@ -5,6 +5,7 @@ const { buildWelcomeEmbed, buildAutoVerifyEmbed } = require('../utils/embeds');
 const { buildBeginButton }                         = require('../utils/components');
 const memberRepo  = require('../db/memberRepository');
 const eventRepo   = require('../db/eventRepository');
+const { rememberRestoredRoles } = require('../utils/autoVerifyRoleGuard');
 
 module.exports = {
   name: 'guildMemberAdd',
@@ -110,9 +111,11 @@ async function autoVerifyReturningMember(member, dbRecord, config, guild) {
     ]),
   ];
 
-  await member.roles.set(finalRoleIds).catch(err =>
-    logger.warn(`Auto-verify: roles.set failed for ${member.user.tag}: ${err.message}`)
-  );
+  const rolesSet = await member.roles.set(finalRoleIds).then(() => true, err => {
+    logger.warn(`Auto-verify: roles.set failed for ${member.user.tag}: ${err.message}`);
+    return false;
+  });
+  if (rolesSet) rememberRestoredRoles(guild.id, member.id, toAddIds);
 
   // DM user
   const firstJoinedMs = dbRecord.first_joined_at?.getTime() ?? Date.now();
