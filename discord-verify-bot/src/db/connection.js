@@ -126,6 +126,19 @@ async function initDb() {
       ALTER TABLE verification_rejections ADD COLUMN IF NOT EXISTS reminded_at TIMESTAMPTZ;
     `);
 
+    // Role check: members a mod chose to leave out of the role check / weekly report
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS role_check_ignores (
+        guild_id         VARCHAR(20)  NOT NULL,
+        discord_user_id  VARCHAR(20)  NOT NULL,
+        ignored_by       VARCHAR(20),
+        ignored_by_tag   VARCHAR(40),
+        ignored_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (guild_id, discord_user_id)
+      );
+      ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS role_check_weekly_at TIMESTAMPTZ;
+    `);
+
     // Never fatal: a failed backfill must not stop the bot from starting
     await backfillRejectionsFromEvents(client).catch(err =>
       logger.warn('Rejection history backfill skipped: ' + err.message)

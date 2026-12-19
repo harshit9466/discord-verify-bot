@@ -21,6 +21,7 @@ const { getGuildConfig } = require('../config/configManager');
 const { initState } = require('../utils/stateManager');
 const { sendVerificationMessage } = require('./guildMemberAdd');
 const memberRepo = require('../db/memberRepository');
+const { takeMissingRoles } = require('../utils/autoVerifyRoleGuard');
 
 // Carl-bot's autorole lands ~200-450ms after our own roles.add, so a short window is enough.
 // A longer window would start fighting moderators who remove @Unverified on purpose.
@@ -33,6 +34,7 @@ module.exports = {
 
   async execute(oldMember, newMember) {
     await restoreStrippedUnverifiedRole(oldMember, newMember);
+    await restoreStrippedAutoVerifyRoles(newMember);
 
     // Sirf tab care karo jab pending true → false ho
     // Yeh = user ne Discord's Membership Screening accept kar liya
@@ -81,7 +83,8 @@ async function restoreStrippedUnverifiedRole(oldMember, newMember) {
   setTimeout(() => recentlyRestored.delete(cooldownKey), RESTORE_COOLDOWN_MS).unref();
 
   try {
-    // A returning verified member is being auto-verified by guildMemberAdd, which removes @Unverified itself.
+    // A returning verified member is being auto-verified by guildMemberAdd, which removes @Unverified itself
+    // (restoreStrippedAutoVerifyRoles puts its roles back if another bot wipes them).
     const record = await memberRepo.findMember(newMember.id, guild.id);
     if (record?.verification_status === 'VERIFIED' && record.role_assigned) return;
 
@@ -96,5 +99,24 @@ async function restoreStrippedUnverifiedRole(oldMember, newMember) {
     logger.info(`@Unverified restored for ${user.tag}`);
   } catch (err) {
     logger.error(`Failed to restore @Unverified for ${user.tag}:`, { error: err.message });
+  }
+}
+
+// Carl-bot's AutoRoles can land just after guildMemberAdd auto-verifies a returning member and
+// wipe the roles we restored (its write is a full role list from a stale snapshot). Put back only
+// the roles we restored, once, within the guard's window; roles other bots added stay.
+// Never throws: it must not block the screening handling.
+async function restoreStrippedAutoVerifyRoles(newMember) {
+  const { guild, user } = newMember;
+  try {
+    const missing = takeMissingRoles(guild.id, newMember.id, new Set(newMember.roles.cache.keys()))
+      .filter(id => guild.roles.cache.has(id));
+    if (!missing.length) return;
+
+    logger.warn(`Auto-verified roles stripped from ${user.tag} in ${guild.name} (${missing.length} role(s)) — restoring`);
+    await newMember.roles.add(missing, 'Restore auto-verified roles removed by another bot right after join');
+    logger.info(`Auto-verified roles restored for ${user.tag}`);
+  } catch (err) {
+    logger.error(`Failed to restore auto-verified roles for ${user.tag}:`, { error: err.message });
   }
 }
