@@ -260,8 +260,9 @@ function buildIntroPromptEmbed() {
       `• Your age\n` +
       `• Where you're from *(optional)*\n` +
       `• How you found the server\n` +
-      `• A brief intro about yourself\n\n` +
-      `After that, there's a **skippable** form for:\n` +
+      `• Something about yourself: your hobbies, what you wish for in this server\n\n` +
+      `⚠️ **Please keep kinks out of your introduction.**\n` +
+      `Right after this, there's a separate **skippable** form just for:\n` +
       `• Kinks *(optional)*\n` +
       `• Hard limits *(optional)*`
     )

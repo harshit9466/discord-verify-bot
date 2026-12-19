@@ -295,9 +295,9 @@ function buildIntroModal(guildId, userId, prefill = {}) {
 
   const aboutYou = new TextInputBuilder()
     .setCustomId('aboutYou')
-    .setLabel('Tell us about yourself')
+    .setLabel('About you (no kinks, separate form for those)')
     .setStyle(TextInputStyle.Paragraph)
-    .setPlaceholder('Your interests, hobbies, what brings you here...')
+    .setPlaceholder('Something about you, your hobbies, what you wish for in this server...')
     .setMinLength(10)
     .setMaxLength(1000)
     .setRequired(true);
