@@ -20,6 +20,32 @@ const roleCheckRepo = require('../db/roleCheckRepository');
 
 const KIND_ORDER = { CORE: 0, UNVERIFIED: 1, SELF: 2, NO_SAVED: 3 };
 
+// Discord rate-limits the gateway "request all members" call (opcode 8) per guild, so a rescan a
+// few seconds after the last one failed with GatewayRateLimitError (Dec 19 2026). After one full
+// fetch the member cache stays complete: the bot has the GuildMembers intent, joins/leaves/updates
+// keep it current, and members are never swept. So reuse it for a while, and on a rate limit wait
+// the time Discord asks for and try again.
+const FULL_FETCH_REUSE_MS = 10 * 60 * 1000;
+const MAX_RATE_LIMIT_WAIT_S = 30;
+const lastFullFetch = new Map();
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function loadAllMembers(guild, { wait = sleep, now = Date.now } = {}) {
+  const last = lastFullFetch.get(guild.id);
+  if (last && now() - last < FULL_FETCH_REUSE_MS && guild.members.cache.size) return guild.members.cache;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const members = await guild.members.fetch();
+      lastFullFetch.set(guild.id, now());
+      return members;
+    } catch (err) {
+      const retryAfter = err?.data?.retry_after;
+      if (typeof retryAfter !== 'number' || attempt >= 2) throw err;
+      await wait(Math.min(retryAfter, MAX_RATE_LIMIT_WAIT_S) * 1000 + 250);
+    }
+  }
+}
+
 function verifiedRoleFor(config, roleAssigned) {
   const map = {
     TRAVELER:  config.roles?.travelerRoleId,
@@ -116,13 +142,13 @@ function visibleInMode(finding, mode) {
  * Scans a guild. Loads every member once (one gateway request) instead of one fetch per row.
  * Returns { findings, checked, left, ignored }.
  */
-async function scanGuild(guild, config, { days }) {
+async function scanGuild(guild, config, { days, wait } = {}) {
   const [rows, ignores] = await Promise.all([
     roleCheckRepo.getRoleCheckCandidates(guild.id, days),
     roleCheckRepo.getIgnored(guild.id),
   ]);
   const ignoreById = new Map(ignores.map(i => [i.discord_user_id, i]));
-  const members = await guild.members.fetch();
+  const members = await loadAllMembers(guild, { wait });
   const botTopPosition = guild.members.me?.roles.highest.position ?? 0;
   const roleOf = id => guild.roles.cache.get(id);
 
@@ -147,14 +173,17 @@ async function scanGuild(guild, config, { days }) {
  * a mod gave back in the meantime isn't touched. `pick` (optional, userId → role ids) limits a
  * member to the roles a mod chose. Uses roles.add, never roles.set, so nothing else is removed.
  */
-async function restoreMembers(guild, config, userIds, { mode, pick = {}, modTag, onRestored }) {
+async function restoreMembers(guild, config, userIds, { mode, pick = {}, modTag, onRestored, onProgress }) {
   const rows = await roleCheckRepo.getRoleCheckCandidates(guild.id, 0);
   const rowById = new Map(rows.map(r => [r.discord_user_id, r]));
   const botTopPosition = guild.members.me?.roles.highest.position ?? 0;
   const roleOf = id => guild.roles.cache.get(id);
 
   const result = { restored: [], nothing: [], failed: [], left: [], rolesAdded: 0 };
+  let done = 0;
   for (const userId of userIds) {
+    if (onProgress && done > 0) await onProgress(done, userIds.length);
+    done++;
     const row = rowById.get(userId);
     const member = row ? await guild.members.fetch(userId).catch(() => null) : null;
     if (!member) { result.left.push(userId); continue; }
@@ -182,6 +211,7 @@ module.exports = {
   visibleInMode,
   isIgnored,
   scanGuild,
+  loadAllMembers,
   restoreMembers,
   verifiedRoleFor,
 };

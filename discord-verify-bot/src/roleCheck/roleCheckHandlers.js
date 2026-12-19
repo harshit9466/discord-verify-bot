@@ -27,12 +27,25 @@ function denyUnlessMod(interaction) {
   return true;
 }
 
-async function safe(interaction, label, fn) {
+function errorText(err) {
+  if (typeof err?.data?.retry_after === 'number') {
+    return `Discord asked the bot to slow down. Wait ${Math.ceil(err.data.retry_after) + 2} seconds and press 🔄 Try again.`;
+  }
+  return 'Something went wrong. Press 🔄 Try again, and if it keeps happening, check the bot logs.';
+}
+
+async function safe(interaction, label, fn, sid = null) {
   try {
     await fn();
   } catch (err) {
     logger.error(`Role check ${label} failed:`, { error: err.message, stack: err.stack });
-    const content = '❌ Something went wrong with the role check. Please try again.';
+    const session = sid ? getSession(sid) : null;
+    // Replace the message itself, so the mod sees the error where they pressed the button
+    if (interaction.deferred && session) {
+      await interaction.editReply(view.buildError(session, errorText(err))).catch(() => {});
+      return;
+    }
+    const content = `❌ ${errorText(err)}`;
     if (interaction.deferred || interaction.replied) {
       await interaction.followUp({ content, flags: EPHEMERAL }).catch(() => {});
     } else {
@@ -72,6 +85,22 @@ async function runScan(session, guild) {
   session.scan = { ...scan, at: Date.now() };
   session.page = 0;
   session.selected = new Set();
+  logger.info(`Role check scan in ${session.guildId} (${session.days || 'all'} days): ${scan.findings.length} found, ${scan.checked} checked`);
+}
+
+// deferUpdate, then swap the message for a "working" box right away so the press visibly landed
+async function startWork(interaction, title, text) {
+  await interaction.deferUpdate();
+  await interaction.editReply(view.buildWorking(title, text));
+}
+
+async function scanAndShow(interaction, session, guild) {
+  await startWork(interaction, '⏳ Checking members…', 'This takes a few seconds.');
+  await runScan(session, guild);
+  const n = view.visibleFindings(session).length;
+  await interaction.editReply(view.buildResults(session, guild, {
+    title: `🔄 Check finished — ${n} member${n === 1 ? '' : 's'} found`,
+  }));
 }
 
 function findFinding(session, userId) {
@@ -86,7 +115,9 @@ function dropFromList(session, userIds) {
 }
 
 async function doRestore(interaction, session, userIds, pick = {}) {
-  await interaction.deferUpdate();
+  const total = userIds.length;
+  const progressText = done => `${done} of ${total} done. Please wait, the list comes back when it's finished.`;
+  await startWork(interaction, `⏳ Restoring roles for ${total} member${total === 1 ? '' : 's'}…`, progressText(0));
   const guild  = guildOf(interaction, session.guildId);
   const config = getGuildConfig(session.guildId);
   const modTag = interaction.user.tag;
@@ -99,14 +130,17 @@ async function doRestore(interaction, session, userIds, pick = {}) {
       triggeredBy: interaction.user.id,
       notes: `Role check (${session.mode}): ${roleIds.join(',')}`,
     }).catch(() => {}),
+    // Show progress every few members (each edit is one more API call)
+    onProgress: (done, all) => (done % 5 === 0
+      ? interaction.editReply(view.buildWorking(`⏳ Restoring roles for ${all} members…`, progressText(done))).catch(() => {})
+      : null),
   });
   logger.info(`Role check restore by ${modTag} in ${session.guildId}: restored=${result.restored.length} roles=${result.rolesAdded} nothing=${result.nothing.length} left=${result.left.length} failed=${result.failed.length}`);
 
   dropFromList(session, [...result.restored, ...result.nothing, ...result.left]);
   session.pickUserId = null;
   session.pickRoles = null;
-  const results = view.buildResults(session, guild);
-  await interaction.editReply({ ...results, content: view.buildRestoreSummary(result) });
+  await interaction.editReply(view.buildResults(session, guild, view.buildRestoreSummary(result)));
 }
 
 // ---------------------------------------------------------------- entry points
@@ -121,7 +155,13 @@ async function panel_openLauncher(interaction, guildId) {
 async function openWeeklyReport(interaction, guildId) {
   await interaction.deferReply({ flags: EPHEMERAL });
   const session = createSession({ guildId, ownerId: interaction.user.id, days: 7, mode: 'all' });
-  await runScan(session, guildOf(interaction, guildId));
+  await interaction.editReply(view.buildWorking('⏳ Checking members…', 'This takes a few seconds.'));
+  try {
+    await runScan(session, guildOf(interaction, guildId));
+  } catch (err) {
+    logger.error('Role check weekly open failed:', { error: err.message, stack: err.stack });
+    return interaction.editReply(view.buildError(session, errorText(err)));
+  }
   await interaction.editReply(view.buildResults(session, guildOf(interaction, guildId)));
 }
 
@@ -144,9 +184,7 @@ async function handleButton(interaction, parts) {
         return interaction.update({ content: '', ...view.buildLauncher(session, schedule) });
       }
       case 'scan':
-        await interaction.deferUpdate();
-        await runScan(session, guild);
-        return interaction.editReply(view.buildResults(session, guild));
+        return scanAndShow(interaction, session, guild);
       case 'results':
         session.pickUserId = null;
         session.pickRoles = null;
@@ -192,7 +230,10 @@ async function handleButton(interaction, parts) {
         logger.info(`Role check: ${interaction.user.tag} ignored ${ids.length} member(s) in ${session.guildId}`);
         dropFromList(session, ids);
         session.scan.ignored += ids.length;
-        return interaction.update({ ...view.buildResults(session, guild), content: `🙈 ${ids.length} member${ids.length === 1 ? '' : 's'} moved to the ignored list.` });
+        return interaction.update(view.buildResults(session, guild, {
+          title: `🙈 ${ids.length} member${ids.length === 1 ? '' : 's'} moved to the ignored list`,
+          text: 'They stay out of checks and weekly reports until they rejoin or you un-ignore them.',
+        }));
       }
       case 'ignored':
         await interaction.deferUpdate();
@@ -210,14 +251,17 @@ async function handleButton(interaction, parts) {
         logger.info(`Role check: ${interaction.user.tag} un-ignored ${ids.length} member(s) in ${session.guildId}`);
         session.ignored = session.ignored.filter(r => !session.ignoredSelected.has(r.discord_user_id));
         session.ignoredSelected = new Set();
-        return interaction.update({ ...view.buildIgnored(session), content: `↩ ${ids.length} member${ids.length === 1 ? '' : 's'} will be checked again from the next run.` });
+        return interaction.update(view.buildIgnored(session, {
+          title: `↩ ${ids.length} member${ids.length === 1 ? '' : 's'} un-ignored`,
+          text: 'They show up again from the next check.',
+        }));
       }
       case 'weeklycfg': {
         const schedule = getWeeklySchedule(await currentSettings(session.guildId));
         return interaction.update(view.buildWeeklySettings(session, schedule));
       }
     }
-  });
+  }, parts[3]);
 }
 
 async function handleSelect(interaction, parts) {
