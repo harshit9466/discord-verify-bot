@@ -110,7 +110,35 @@ function findingLine(n, f, mode, guild) {
   return parts.join('\n');
 }
 
-function buildResults(session, guild) {
+// A coloured box shown above the list right after an action, so the mod sees what happened
+function noticeEmbed(notice) {
+  return new EmbedBuilder()
+    .setColor(notice.ok === false ? 0xED4245 : 0x57F287)
+    .setTitle(notice.title)
+    .setDescription(notice.text || null);
+}
+
+// Shown while a check or a restore runs: buttons are hidden so nothing is pressed twice
+function buildWorking(title, text) {
+  return {
+    content: '',
+    embeds: [new EmbedBuilder().setColor(0x5865F2).setTitle(title).setDescription(text || null)],
+    components: [],
+  };
+}
+
+function buildError(session, text) {
+  return {
+    content: '',
+    embeds: [new EmbedBuilder().setColor(0xED4245).setTitle('❌ That didn\'t work').setDescription(text)],
+    components: [new ActionRowBuilder().addComponents(
+      button(`verif:rc:scan:${session.id}`, '🔄 Try again', ButtonStyle.Primary),
+      button(`verif:rc:home:${session.id}`, '↩ Back'),
+    )],
+  };
+}
+
+function buildResults(session, guild, notice = null) {
   const all   = visibleFindings(session);
   const pages = pageCount(all.length);
   session.page = Math.min(session.page, pages - 1);
@@ -163,7 +191,7 @@ function buildResults(session, guild) {
     button(`verif:rc:scan:${session.id}`, '🔄 Rescan'),
     button(`verif:rc:home:${session.id}`, '↩ Back'),
   ));
-  return { content: '', embeds: [embed], components: rows };
+  return { content: '', embeds: notice ? [noticeEmbed(notice), embed] : [embed], components: rows };
 }
 
 // ---------------------------------------------------------------- choose roles for one member
@@ -202,18 +230,24 @@ function buildConfirmAll(session, count) {
 }
 
 function buildRestoreSummary(result) {
-  const lines = [
-    `✅ Roles given back to **${result.restored.length}** member${result.restored.length === 1 ? '' : 's'} (${result.rolesAdded} role${result.rolesAdded === 1 ? '' : 's'} added).`,
-  ];
+  const n = result.restored.length;
+  const lines = [];
+  if (n) lines.push(`Gave back ${result.rolesAdded} role${result.rolesAdded === 1 ? '' : 's'} to ${clip(result.restored.map(id => `<@${id}>`).join(', '), 1500)}.`);
   if (result.nothing.length) lines.push(`➖ ${result.nothing.length} already had their roles back — nothing added.`);
   if (result.left.length)    lines.push(`🚪 ${result.left.length} left the server — skipped.`);
   if (result.failed.length)  lines.push(`❌ ${result.failed.length} failed: ${clip(result.failed.map(f => `<@${f.userId}> (${f.error})`).join(', '), 800)}`);
-  return lines.join('\n');
+  return {
+    ok: result.failed.length === 0,
+    title: result.failed.length && !n
+      ? '❌ Restore failed'
+      : `✅ Restore finished — ${n} member${n === 1 ? '' : 's'} fixed`,
+    text: lines.join('\n'),
+  };
 }
 
 // ---------------------------------------------------------------- ignored list
 
-function buildIgnored(session) {
+function buildIgnored(session, notice = null) {
   const all   = session.ignored;
   const pages = pageCount(all.length);
   session.ignoredPage = Math.min(session.ignoredPage, pages - 1);
@@ -246,7 +280,7 @@ function buildIgnored(session) {
     button(`verif:rc:ignext:${session.id}`, '▶', ButtonStyle.Secondary, session.ignoredPage >= pages - 1),
     button(`verif:rc:home:${session.id}`, '↩ Back'),
   ));
-  return { content: '', embeds: [embed], components: rows };
+  return { content: '', embeds: notice ? [noticeEmbed(notice), embed] : [embed], components: rows };
 }
 
 // ---------------------------------------------------------------- weekly report settings
@@ -311,6 +345,8 @@ module.exports = {
   visibleFindings,
   buildLauncher,
   buildResults,
+  buildWorking,
+  buildError,
   buildPick,
   buildConfirmAll,
   buildRestoreSummary,
