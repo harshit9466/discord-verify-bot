@@ -1,0 +1,207 @@
+// Round trip of the theme service against an in-memory fake guild and repository:
+// turn on, a mod edits one thing by hand, turn off, and everything else is back exactly.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('path');
+const { PNG } = require('pngjs');
+const { ChannelType, PermissionFlagsBits } = require('discord.js');
+
+// ---- Stub the logger and the repository before the service loads them ----
+function stubModule(relPath, exports) {
+  const file = require.resolve(path.join('..', 'src', relPath));
+  require.cache[file] = { id: file, filename: file, loaded: true, exports };
+}
+stubModule('utils/logger', { info() {}, warn() {}, error() {}, debug() {} });
+
+const db = { themes: new Map(), blobs: new Map() };
+stubModule('db/themeRepository', {
+  async getTheme(g) { return db.themes.get(g) ? structuredClone(db.themes.get(g)) : null; },
+  async getAllThemes() { return [...db.themes.entries()].map(([guild_id, r]) => ({ guild_id, ...r })); },
+  async saveTheme(g, { theme, status, snapshot, changedBy, changedByTag, lastResult }) {
+    const prev = db.themes.get(g) ?? {};
+    db.themes.set(g, { ...prev, theme, status, snapshot: structuredClone(snapshot ?? {}), changed_by: changedBy ?? prev.changed_by, changed_by_tag: changedByTag ?? prev.changed_by_tag, changed_at: new Date(), last_result: lastResult ?? prev.last_result });
+  },
+  async saveSnapshot(g, snapshot) { db.themes.get(g).snapshot = structuredClone(snapshot); },
+  async setStatus(g, status) { db.themes.get(g).status = status; },
+  async saveBlob(g, key, mime, data) { db.blobs.set(`${g}:${key}`, { mime, data }); },
+  async getBlob(g, key) { return db.blobs.get(`${g}:${key}`) ?? null; },
+  async deleteBlob(g, key) { db.blobs.delete(`${g}:${key}`); },
+});
+
+const service = require('../src/theme/themeService');
+const themeState = require('../src/theme/themeState');
+
+// ---- A tiny fake of the discord.js surface the service uses ----
+class FakeCollection extends Map {
+  filter(fn) { return new FakeCollection([...this].filter(([, v]) => fn(v))); }
+  map(fn) { return [...this.values()].map(fn); }
+  some(fn) { return [...this.values()].some(fn); }
+}
+
+const PNG_BYTES = (() => {
+  const png = new PNG({ width: 64, height: 64 });
+  png.data.fill(200);
+  return PNG.sync.write(png);
+})();
+
+let hashSeq = 0;
+const newHash = () => `hash${++hashSeq}`;
+
+function makeGuild() {
+  const guild = {
+    id: 'g1',
+    features: ['BANNER', 'ROLE_ICONS'],
+    premiumTier: 2,
+    icon: 'icon0',
+    banner: null,
+    iconURL: () => 'https://cdn.example/icon.png',
+    bannerURL: () => 'https://cdn.example/banner.png',
+    async setIcon(buf) { guild.icon = buf ? newHash() : null; guild.iconRestoredFromBlob = Boolean(buf); return guild; },
+    async setBanner(buf) { guild.banner = buf ? newHash() : null; return guild; },
+    async fetch() { return guild; },
+  };
+
+  const perms = new Set([PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageRoles, PermissionFlagsBits.ManageChannels,
+    PermissionFlagsBits.CreateGuildExpressions, PermissionFlagsBits.ChangeNickname]);
+  const me = {
+    nickname: null,
+    avatar: null,
+    user: { displayName: 'VerifyBot', displayAvatarURL: () => 'https://cdn.example/bot.png' },
+    avatarURL: () => 'https://cdn.example/botguild.png',
+    permissions: { has: f => perms.has(f) },
+    async setNickname(n) { me.nickname = n; return me; },
+  };
+  guild.members = {
+    me,
+    async fetchMe() { return me; },
+    async editMe({ avatar }) { me.avatar = avatar ? newHash() : null; return me; },
+  };
+
+  const roleList = [
+    { id: 'g1', position: 0, colors: { primaryColor: 0 } }, // @everyone
+    { id: 'admin', position: 5, hoist: true, colors: { primaryColor: 0xAA0000, secondaryColor: null, tertiaryColor: null } },
+    { id: 'member', position: 3, hoist: false, colors: { primaryColor: 0x00AA00, secondaryColor: null, tertiaryColor: null } },
+    { id: 'plain', position: 2, hoist: true, colors: { primaryColor: 0, secondaryColor: null, tertiaryColor: null } },
+    { id: 'carl', position: 6, managed: true, colors: { primaryColor: 0x123456, secondaryColor: null, tertiaryColor: null } },
+  ].map(r => ({ managed: false, hoist: false, icon: null, unicodeEmoji: null, editable: !r.managed, ...r }));
+  guild.roles = {
+    cache: new FakeCollection(roleList.map(r => [r.id, r])),
+    async fetch() {},
+    async edit(id, { colors, unicodeEmoji }) {
+      const r = guild.roles.cache.get(id);
+      if (colors) r.colors = { ...colors };
+      if (unicodeEmoji !== undefined) r.unicodeEmoji = unicodeEmoji;
+      return r;
+    },
+  };
+
+  guild.emojis = {
+    cache: new FakeCollection([['e1', { id: 'e1', name: 'pog', animated: false, managed: false }]]),
+    async fetch() {},
+    async create({ name }) { const e = { id: `new-${name}`, name, animated: false, managed: false }; guild.emojis.cache.set(e.id, e); return e; },
+    async delete(id) { guild.emojis.cache.delete(id); },
+  };
+
+  guild.soundboardSounds = {
+    cache: new FakeCollection(),
+    async fetch() { return guild.soundboardSounds.cache; },
+    async create({ name }) { const s = { soundId: 's-new', name }; guild.soundboardSounds.cache.set(s.soundId, s); return s; },
+    async delete(id) { guild.soundboardSounds.cache.delete(id); },
+  };
+
+  const channel = (id, type, name, rawPosition, manageable = true) => ({
+    id, type, name, rawPosition, manageable,
+    async setName(n) { this.name = n; return this; },
+  });
+  guild.channels = {
+    cache: new FakeCollection([
+      channel('cat', ChannelType.GuildCategory, 'CHAT', 0),
+      channel('gen', ChannelType.GuildText, 'general', 1),
+      channel('vc', ChannelType.GuildVoice, 'Hangout', 2),
+      channel('secret', ChannelType.GuildText, 'mod-only', 3, false),
+    ].map(c => [c.id, c])),
+    async fetch() {},
+  };
+  return guild;
+}
+
+global.fetch = async () => ({ ok: true, arrayBuffer: async () => PNG_BYTES });
+const actor = { id: 'mod1', tag: 'mod#0001' };
+
+test('turnOn then turnOff restores the server exactly, keeping a hand edit', { timeout: 60_000 }, async () => {
+  const guild = makeGuild();
+  const before = {
+    roles: Object.fromEntries(guild.roles.cache.map(r => [r.id, { colors: { ...r.colors }, unicodeEmoji: r.unicodeEmoji }])),
+    channels: Object.fromEntries(guild.channels.cache.map(c => [c.id, c.name])),
+    emoji: [...guild.emojis.cache.keys()],
+  };
+
+  const on = await service.turnOn(guild, { actor });
+  assert.equal(themeState.get('g1').status, 'ON');
+  assert.ok(on.results.every(r => r.status !== 'failed'), JSON.stringify(on.results));
+
+  assert.notEqual(guild.icon, 'icon0');
+  assert.ok(guild.banner, 'festive default banner set');
+  assert.equal(guild.members.me.nickname, '🎅 VerifyBot');
+  assert.ok(guild.members.me.avatar);
+  assert.equal(guild.roles.cache.get('admin').colors.primaryColor, 0xC0392B);
+  assert.equal(guild.roles.cache.get('admin').unicodeEmoji, '🎅');
+  assert.equal(guild.roles.cache.get('plain').colors.primaryColor, 0, 'uncolored role stays uncolored');
+  assert.equal(guild.roles.cache.get('carl').colors.primaryColor, 0x123456, 'managed role untouched');
+  assert.equal(guild.channels.cache.get('gen').name, '❄・general');
+  assert.equal(guild.channels.cache.get('cat').name, '🎄 CHAT');
+  assert.equal(guild.channels.cache.get('vc').name, '🔔・Hangout');
+  assert.equal(guild.channels.cache.get('secret').name, 'mod-only');
+  assert.equal(guild.emojis.cache.size, 1 + 8);
+  assert.equal(guild.soundboardSounds.cache.size, 1);
+
+  await assert.rejects(service.turnOn(guild, { actor }), service.ThemeError);
+
+  // A mod renames one channel by hand while the theme is on
+  guild.channels.cache.get('vc').name = 'Movie Night';
+
+  const off = await service.turnOff(guild, { actor });
+  assert.equal(off.complete, true, JSON.stringify(off.results));
+  assert.equal(themeState.get('g1').status, 'OFF');
+
+  assert.ok(guild.iconRestoredFromBlob, 'original icon bytes uploaded back');
+  assert.equal(guild.banner, null, 'server had no banner, so none is left');
+  assert.equal(guild.members.me.nickname, null);
+  assert.equal(guild.members.me.avatar, null);
+  for (const r of guild.roles.cache.values()) {
+    assert.deepEqual({ colors: { ...r.colors }, unicodeEmoji: r.unicodeEmoji }, before.roles[r.id], `role ${r.id}`);
+  }
+  assert.equal(guild.channels.cache.get('gen').name, before.channels.gen);
+  assert.equal(guild.channels.cache.get('cat').name, before.channels.cat);
+  assert.equal(guild.channels.cache.get('vc').name, 'Movie Night', 'hand edit kept');
+  assert.deepEqual([...guild.emojis.cache.keys()], before.emoji);
+  assert.equal(guild.soundboardSounds.cache.size, 0);
+  assert.equal(db.blobs.size, 0, 'saved originals cleaned up');
+});
+
+test('turnOff when a restore fails keeps the theme ON and retries only what is left', { timeout: 60_000 }, async () => {
+  db.themes.clear();
+  themeState.set('g1', { status: 'OFF' });
+  const guild = makeGuild();
+  await service.turnOn(guild, { actor });
+
+  const realDelete = guild.emojis.delete;
+  guild.emojis.delete = async id => { if (id === 'new-xmas_bell') throw Object.assign(new Error('boom'), { code: 500 }); return realDelete(id); };
+  const first = await service.turnOff(guild, { actor });
+  assert.equal(first.complete, false);
+  assert.equal(themeState.get('g1').status, 'ON');
+  assert.equal(guild.channels.cache.get('gen').name, 'general', 'other parts were restored');
+  assert.deepEqual(db.themes.get('g1').snapshot.emojis.map(e => e.id), ['new-xmas_bell']);
+
+  guild.emojis.delete = realDelete;
+  const second = await service.turnOff(guild, { actor });
+  assert.equal(second.complete, true);
+  assert.ok(!guild.emojis.cache.has('new-xmas_bell'));
+});
+
+test('loadAll marks an interrupted run as ON so it can be turned off', async () => {
+  db.themes.set('g2', { theme: 'christmas', status: 'APPLYING', snapshot: {} });
+  await service.loadAll();
+  assert.equal(themeState.get('g2').status, 'ON');
+  assert.equal(db.themes.get('g2').status, 'ON');
+});

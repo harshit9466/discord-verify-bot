@@ -99,8 +99,14 @@ const { purgeExpiredRejections } = require('./utils/rejectionPurge');
 const { sendRejectionReminders } = require('./utils/rejectionReminder');
 const { getReminderStopDays, areReminderButtonsEnabled } = require('./utils/reminderWindow');
 const { runWeeklyRoleCheck } = require('./roleCheck/roleCheckWeekly');
+const themeService = require('./theme/themeService');
 
 client.once('clientReady', async () => {
+  // Seasonal theme state first: embeds and the mod panel read it on every render
+  await themeService.loadAll().catch(err =>
+    logger.error('Could not load theme state:', { error: err.message })
+  );
+
   // Load persisted settings from DB into in-memory config cache
   // so the scheduled job always has up-to-date settings after a redeploy
   for (const guildId of getAllConfiguredGuilds()) {
@@ -146,7 +152,7 @@ client.once('clientReady', async () => {
         ]);
         const days = config.panelTimeRange ?? 7;
         await msg.edit({
-          embeds:     [embeds.buildModPanelEmbed(stats, subscriberCount, days)],
+          embeds:     [embeds.buildModPanelEmbed(stats, subscriberCount, days, guildId)],
           components: components.buildModPanelComponents(guildId),
         });
         logger.info(`Mod panel auto-refreshed for guild ${guildId}`);
