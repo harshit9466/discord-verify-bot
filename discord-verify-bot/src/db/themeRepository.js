@@ -6,7 +6,7 @@ const { pool } = require('./connection');
 
 async function getTheme(guildId) {
   const { rows } = await pool.query(`
-    SELECT guild_id, theme, status, snapshot, changed_by, changed_by_tag, changed_at, last_result
+    SELECT guild_id, theme, status, snapshot, changed_by, changed_by_tag, changed_at, last_result, skipped_parts
     FROM guild_themes WHERE guild_id = $1
   `, [guildId]);
   return rows[0] ?? null;
@@ -44,6 +44,14 @@ async function setStatus(guildId, status) {
   await pool.query('UPDATE guild_themes SET status = $2 WHERE guild_id = $1', [guildId, status]);
 }
 
+// Parts a mod switched off for this server. Kept across turn on / turn off.
+async function setSkippedParts(guildId, parts, { theme }) {
+  await pool.query(`
+    INSERT INTO guild_themes (guild_id, theme, status, skipped_parts) VALUES ($1, $2, 'OFF', $3::jsonb)
+    ON CONFLICT (guild_id) DO UPDATE SET skipped_parts = EXCLUDED.skipped_parts
+  `, [guildId, theme, JSON.stringify(parts)]);
+}
+
 async function saveBlob(guildId, key, mime, data) {
   await pool.query(`
     INSERT INTO guild_theme_blobs (guild_id, blob_key, mime, data) VALUES ($1, $2, $3, $4)
@@ -63,4 +71,4 @@ async function deleteBlob(guildId, key) {
   await pool.query('DELETE FROM guild_theme_blobs WHERE guild_id = $1 AND blob_key = $2', [guildId, key]);
 }
 
-module.exports = { getTheme, getAllThemes, saveTheme, saveSnapshot, setStatus, saveBlob, getBlob, deleteBlob };
+module.exports = { getTheme, getAllThemes, saveTheme, saveSnapshot, setStatus, setSkippedParts, saveBlob, getBlob, deleteBlob };

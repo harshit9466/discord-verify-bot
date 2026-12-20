@@ -36,7 +36,7 @@ async function buildCardFor(guild) {
   const status = themeState.get(guild.id).status;
   const pack = service.getPack(row?.theme ?? DEFAULT_THEME);
   const busy = service.isRunning(guild.id);
-  const previewParts = status === themeState.STATUS.OFF && !busy ? await service.preview(guild, pack.key) : [];
+  const previewParts = status === themeState.STATUS.OFF && !busy ? await service.preview(guild, pack.key, row?.skipped_parts ?? []) : [];
   const renameWaitMin = row?.snapshot ? Math.ceil(service.renameWaitMs(row.snapshot) / 60_000) : 0;
   return view.buildCard({ guildId: guild.id, pack, row, status, previewParts, busy, renameWaitMin });
 }
@@ -87,7 +87,8 @@ async function runToggle(interaction, guildId, turningOn) {
     const complete = outcome.complete ?? true;
     // The interaction token lasts 15 minutes; a very slow turn-off can outlive it,
     // which is why the result also goes to the log channel.
-    await interaction.editReply(view.buildResult(guildId, pack, turningOn, outcome.results, complete)).catch(() => {});
+    const skippedParts = (await themeRepo.getTheme(guildId).catch(() => null))?.skipped_parts ?? [];
+    await interaction.editReply(view.buildResult(guildId, pack, turningOn, outcome.results, complete, skippedParts)).catch(() => {});
     await postToLog(guild, view.buildLogText(pack, turningOn, actor.tag, outcome.results, complete));
   } catch (err) {
     const text = err instanceof service.ThemeError
@@ -98,9 +99,33 @@ async function runToggle(interaction, guildId, turningOn) {
   }
 }
 
+// verif:th:part:{part}:{on|off}:{guildId}
+async function runPartToggle(interaction, parts) {
+  const part    = parts[3];
+  const enabled = parts[4] === 'on';
+  const guildId = parts[5];
+  const guild   = guildOf(interaction, guildId);
+  const label   = service.PART_LABELS[part] ?? part;
+  await interaction.deferUpdate();
+  await interaction.editReply(view.buildPartWorking(label, enabled));
+  const actor = { id: interaction.user.id, tag: interaction.user.tag };
+  try {
+    const outcome = await service.setPartEnabled(guild, part, enabled, { actor });
+    const row = await themeRepo.getTheme(guildId).catch(() => null);
+    await interaction.editReply(view.buildPartResult(guildId, outcome, themeState.get(guildId).status, row?.skipped_parts ?? [])).catch(() => {});
+    await postToLog(guild, view.buildPartLogText(actor.tag, outcome));
+  } catch (err) {
+    const text = err instanceof service.ThemeError
+      ? err.message
+      : 'Something went wrong. Anything not put back yet is still recorded, so pressing the button again retries it. Check the bot logs.';
+    if (!(err instanceof service.ThemeError)) logger.error('Theme part toggle failed:', { error: err.message, stack: err.stack });
+    await interaction.editReply(view.buildError(guildId, text)).catch(() => {});
+  }
+}
+
 async function handleButton(interaction, parts) {
   const action  = parts[2];
-  const guildId = parts[3];
+  const guildId = action === 'part' ? parts[5] : parts[3];
   if (!canManageTheme(interaction)) {
     return interaction.reply({ content: 'The theme needs **Manage Server**.', flags: EPHEMERAL });
   }
@@ -116,6 +141,8 @@ async function handleButton(interaction, parts) {
     await runToggle(interaction, guildId, true);
   } else if (action === 'off') {
     await runToggle(interaction, guildId, false);
+  } else if (action === 'part') {
+    await runPartToggle(interaction, parts);
   }
 }
 

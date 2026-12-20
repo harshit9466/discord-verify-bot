@@ -13,14 +13,29 @@ function button(id, label, style = ButtonStyle.Secondary, disabled = false) {
   return new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style).setDisabled(disabled);
 }
 
-function rows(guildId, status, busy) {
+// Per-part switches. Labels are written for each part a mod can switch on its own.
+const PART_BUTTONS = {
+  roles: { off: '🎨 Undo role colors', on: '🎨 Bring role colors back', offWhenThemeOff: '🎨 Skip role colors', onWhenThemeOff: '🎨 Include role colors' },
+};
+
+function rows(guildId, status, busy, skippedParts = []) {
   const isOff = status === STATUS.OFF;
-  return [new ActionRowBuilder().addComponents(
+  const main = new ActionRowBuilder().addComponents(
     isOff
       ? button(`verif:th:on:${guildId}`, '🎄 Turn on', ButtonStyle.Success, busy)
       : button(`verif:th:off:${guildId}`, '↩️ Turn off', ButtonStyle.Danger, busy),
     button(`verif:th:view:${guildId}`, '🔄 Refresh'),
-  )];
+  );
+  const partRow = new ActionRowBuilder().addComponents(
+    Object.entries(PART_BUTTONS).map(([part, labels]) => {
+      const skipped = skippedParts.includes(part);
+      const label = skipped
+        ? (isOff ? labels.onWhenThemeOff : labels.on)
+        : (isOff ? labels.offWhenThemeOff : labels.off);
+      return button(`verif:th:part:${part}:${skipped ? 'on' : 'off'}:${guildId}`, label, ButtonStyle.Secondary, busy);
+    }),
+  );
+  return [main, partRow];
 }
 
 function lastChangeLine(row) {
@@ -34,6 +49,7 @@ function lastChangeLine(row) {
  * when it is on it shows the last run's results.
  */
 function buildCard({ guildId, pack, row, status, previewParts, busy, renameWaitMin }) {
+  const skippedParts = row?.skipped_parts ?? [];
   const embed = new EmbedBuilder().setTitle(`${pack.emoji} ${pack.label} Theme`);
   const lines = [];
 
@@ -57,6 +73,7 @@ function buildCard({ guildId, pack, row, status, previewParts, busy, renameWaitM
       lines.push(last.action === 'off' ? '**Last turn-off left some parts to retry:**' : '**What it changed:**');
       for (const r of last.results) lines.push(`${STATUS_ICON[r.status] ?? '•'} ${r.label}: ${r.detail}`);
     }
+    for (const part of skippedParts) lines.push(`⏭️ ${part === 'roles' ? '🎨 Role colors and icons' : part}: switched off by a mod, back to how they were`);
     lines.push('');
     lines.push('Turning it off puts back every name, color, image and nickname it changed and removes the emoji and sound it added. Anything a mod changed by hand meanwhile is left alone.');
     if (renameWaitMin > 0) {
@@ -67,7 +84,7 @@ function buildCard({ guildId, pack, row, status, previewParts, busy, renameWaitM
   if (status === STATUS.OFF && lastChangeLine(row)) lines.push(`\n${lastChangeLine(row)}`);
   embed.setDescription(lines.join('\n').slice(0, 4000));
   embed.setFooter({ text: 'Only members with Manage Server can turn the theme on or off.' });
-  return { content: '', embeds: [embed], components: rows(guildId, status, busy) };
+  return { content: '', embeds: [embed], components: rows(guildId, status, busy, skippedParts) };
 }
 
 function buildWorking(pack, turningOn, step) {
@@ -81,7 +98,7 @@ function buildWorking(pack, turningOn, step) {
   };
 }
 
-function buildResult(guildId, pack, turningOn, results, complete = true) {
+function buildResult(guildId, pack, turningOn, results, complete = true, skippedParts = []) {
   const title = turningOn
     ? `${pack.emoji} ${pack.label} theme is on`
     : complete ? `↩️ ${pack.label} theme is off` : `⚠️ ${pack.label} theme is partly off`;
@@ -93,8 +110,34 @@ function buildResult(guildId, pack, turningOn, results, complete = true) {
       .setColor(turningOn ? COLOR.RED : complete ? COLOR.GREEN : COLOR.FAIL)
       .setTitle(title)
       .setDescription(lines.join('\n').slice(0, 4000) || 'Nothing to change.')],
-    components: rows(guildId, turningOn || !complete ? STATUS.ON : STATUS.OFF, false),
+    components: rows(guildId, turningOn || !complete ? STATUS.ON : STATUS.OFF, false, skippedParts),
   };
+}
+
+function buildPartWorking(label, enabled) {
+  return {
+    content: '',
+    embeds: [new EmbedBuilder().setColor(COLOR.GREY).setTitle(`⏳ ${enabled ? 'Bringing back' : 'Undoing'} ${label.replace(/^\S+\s/, '').toLowerCase()}…`).setDescription('This takes a few seconds.')],
+    components: [],
+  };
+}
+
+function buildPartResult(guildId, { pack, enabled, themeOn, result }, status, skippedParts) {
+  const what = result.label.replace(/^\S+\s/, '');
+  const title = themeOn
+    ? `${result.status === 'failed' || result.status === 'partial' ? '⚠️' : '✅'} ${what} ${enabled ? 'brought back' : 'put back to how they were'}`
+    : `✅ ${what} will be ${enabled ? 'included' : 'skipped'} next time`;
+  const lines = [`${STATUS_ICON[result.status] ?? '•'} ${result.detail}`];
+  if (!enabled) lines.push(`\nThe rest of the ${pack.label} theme stays as it is. Turning the theme on again later skips this part until someone brings it back.`);
+  return {
+    content: '',
+    embeds: [new EmbedBuilder().setColor(result.status === 'failed' ? COLOR.FAIL : COLOR.GREEN).setTitle(title).setDescription(lines.join('\n'))],
+    components: rows(guildId, status, false, skippedParts),
+  };
+}
+
+function buildPartLogText(actorTag, { enabled, themeOn, result }) {
+  return `${result.label}: ${enabled ? 'switched back on' : 'switched off'} by ${actorTag}${themeOn ? ` (${result.detail})` : ''}`.slice(0, 1900);
 }
 
 function buildLogText(pack, turningOn, actorTag, results, complete = true) {
@@ -112,4 +155,4 @@ function buildError(guildId, text) {
   };
 }
 
-module.exports = { buildCard, buildWorking, buildResult, buildLogText, buildError };
+module.exports = { buildCard, buildWorking, buildResult, buildLogText, buildError, buildPartWorking, buildPartResult, buildPartLogText };

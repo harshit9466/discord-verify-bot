@@ -49,7 +49,47 @@ const PART_LABELS = {
 };
 const APPLY_ORDER = ['botLook', 'icon', 'banner', 'roles', 'emoji', 'sound', 'channels'];
 
+// Parts a mod can switch off on their own; the rest only go on and off with the whole theme
+const TOGGLABLE_PARTS = ['roles'];
+const SKIPPED_BY_MOD = 'switched off by a mod for this server';
+
 const running = new Set();
+
+function applySteps(guild, pack, snapshot, reason, save, onProgress) {
+  return {
+    botLook:  () => applyBotLook(guild, pack, snapshot, reason),
+    icon:     () => applyIcon(guild, pack, snapshot, reason),
+    banner:   () => applyBanner(guild, pack, snapshot, reason),
+    roles:    () => applyRoles(guild, pack, snapshot, reason, save),
+    emoji:    () => applyEmoji(guild, pack, snapshot, reason),
+    sound:    () => applySound(guild, pack, snapshot, reason),
+    channels: () => applyChannels(guild, pack, snapshot, reason, save, onProgress),
+  };
+}
+
+function revertSteps(guild, snapshot, reason, save, onProgress) {
+  return {
+    channels: () => revertChannels(guild, snapshot, reason, save, onProgress),
+    sound:    () => revertSound(guild, snapshot, reason),
+    emoji:    () => revertEmoji(guild, snapshot, reason),
+    roles:    () => revertRoles(guild, snapshot, reason, save),
+    banner:   () => revertImage(guild, snapshot, 'banner', reason),
+    icon:     () => revertImage(guild, snapshot, 'icon', reason),
+    botLook:  () => revertBotLook(guild, snapshot, reason),
+  };
+}
+
+// Claims the guild before the first await, so two mods pressing at once can't both start
+async function claimAndLoad(guildId) {
+  if (running.has(guildId)) throw new ThemeError('A theme change is already running for this server.');
+  running.add(guildId);
+  try {
+    return await themeRepo.getTheme(guildId);
+  } catch (err) {
+    running.delete(guildId);
+    throw err;
+  }
+}
 
 class ThemeError extends Error {}
 
@@ -105,7 +145,7 @@ async function loadAll() {
 // ---------------------------------------------------------------------------
 // Preview: what turning the theme on would do on this server right now
 // ---------------------------------------------------------------------------
-async function preview(guild, packKey = 'christmas') {
+async function preview(guild, packKey = 'christmas', skippedParts = []) {
   const pack = getPack(packKey);
   const features = new Set(guild.features);
   const tier = guild.premiumTier ?? 0;
@@ -156,7 +196,8 @@ async function preview(guild, packKey = 'christmas') {
     const examples = Object.values(pack.channelPrefix).map(p => `"${p}…"`).join(', ');
     add('channels', ok.length > 0, `${ok.length} of ${all.length} get a prefix like ${examples}${ok.length < all.length ? ' (the rest are hidden from the bot)' : ''}`);
   }
-  return parts;
+  const skippedByMod = new Set(skippedParts);
+  return parts.map(p => (skippedByMod.has(p.part) ? { ...p, ok: false, detail: SKIPPED_BY_MOD } : p));
 }
 
 function roleFeatures(guild) {
@@ -191,16 +232,7 @@ function themableChannels(guild) {
 async function turnOn(guild, { actor, packKey = 'christmas', onProgress = () => {} }) {
   const pack = getPack(packKey);
   if (!pack) throw new ThemeError(`Unknown theme "${packKey}".`);
-  // Claim the guild before the first await, so two mods pressing at once can't both start
-  if (running.has(guild.id)) throw new ThemeError('A theme change is already running for this server.');
-  running.add(guild.id);
-  let row;
-  try {
-    row = await themeRepo.getTheme(guild.id);
-  } catch (err) {
-    running.delete(guild.id);
-    throw err;
-  }
+  const row = await claimAndLoad(guild.id);
   if (row && row.status !== STATUS.OFF) {
     running.delete(guild.id);
     throw new ThemeError(`The ${PACKS[row.theme]?.label ?? row.theme} theme is already on. Turn it off first.`);
@@ -218,16 +250,13 @@ async function turnOn(guild, { actor, packKey = 'christmas', onProgress = () => 
     await guild.roles.fetch().catch(() => {});
     await guild.emojis.fetch().catch(() => {});
 
-    const steps = {
-      botLook:  () => applyBotLook(guild, pack, snapshot, reason),
-      icon:     () => applyIcon(guild, pack, snapshot, reason),
-      banner:   () => applyBanner(guild, pack, snapshot, reason),
-      roles:    () => applyRoles(guild, pack, snapshot, reason, save),
-      emoji:    () => applyEmoji(guild, pack, snapshot, reason),
-      sound:    () => applySound(guild, pack, snapshot, reason),
-      channels: () => applyChannels(guild, pack, snapshot, reason, save, onProgress),
-    };
+    const steps = applySteps(guild, pack, snapshot, reason, save, onProgress);
+    const skippedByMod = new Set(row?.skipped_parts ?? []);
     for (const part of APPLY_ORDER) {
+      if (skippedByMod.has(part)) {
+        results.push(result(part, 'skipped', SKIPPED_BY_MOD));
+        continue;
+      }
       onProgress({ part, label: PART_LABELS[part] });
       try {
         const { status, detail } = await steps[part]();
@@ -430,15 +459,7 @@ function renameWaitMs(snapshot, now = Date.now()) {
 }
 
 async function turnOff(guild, { actor, onProgress = () => {} }) {
-  if (running.has(guild.id)) throw new ThemeError('A theme change is already running for this server.');
-  running.add(guild.id);
-  let row;
-  try {
-    row = await themeRepo.getTheme(guild.id);
-  } catch (err) {
-    running.delete(guild.id);
-    throw err;
-  }
+  const row = await claimAndLoad(guild.id);
   if (!row || row.status === STATUS.OFF) {
     running.delete(guild.id);
     throw new ThemeError('No theme is on right now.');
@@ -458,15 +479,7 @@ async function turnOff(guild, { actor, onProgress = () => {} }) {
     await guild.roles.fetch().catch(() => {});
     await guild.channels.fetch().catch(() => {});
 
-    const steps = {
-      channels: () => revertChannels(guild, snapshot, reason, save, onProgress),
-      sound:    () => revertSound(guild, snapshot, reason),
-      emoji:    () => revertEmoji(guild, snapshot, reason),
-      roles:    () => revertRoles(guild, snapshot, reason, save),
-      banner:   () => revertImage(guild, snapshot, 'banner', reason),
-      icon:     () => revertImage(guild, snapshot, 'icon', reason),
-      botLook:  () => revertBotLook(guild, snapshot, reason),
-    };
+    const steps = revertSteps(guild, snapshot, reason, save, onProgress);
     let leftover = false;
     for (const part of [...APPLY_ORDER].reverse()) {
       onProgress({ part, label: PART_LABELS[part] });
@@ -641,6 +654,51 @@ async function revertBotLook(guild, snapshot, reason) {
   return { status: 'done', detail: done.join('; ') };
 }
 
+// ---------------------------------------------------------------------------
+// One part on its own: a mod can switch a part off (it is put back right away if the
+// theme is on, and skipped on every later Turn on) or back on again.
+// ---------------------------------------------------------------------------
+async function setPartEnabled(guild, part, enabled, { actor, onProgress = () => {} }) {
+  if (!TOGGLABLE_PARTS.includes(part)) throw new ThemeError('That part of the theme can\'t be switched on its own.');
+  const row = await claimAndLoad(guild.id);
+  const label = PART_LABELS[part];
+  try {
+    const skipped = new Set(row?.skipped_parts ?? []);
+    const themeOn = Boolean(row) && row.status !== STATUS.OFF;
+    const pack = getPack(row?.theme ?? 'christmas');
+    const snapshot = row?.snapshot ?? {};
+    const save = () => themeRepo.saveSnapshot(guild.id, snapshot);
+    const reason = `${label.replace(/^\S+\s/, '')} ${enabled ? 'switched back on' : 'switched off'} in the ${pack.label} theme by ${actor.tag}`;
+    let outcome = { status: 'done', detail: enabled ? 'will be included next time the theme is turned on' : 'will be skipped next time the theme is turned on' };
+
+    if (enabled) {
+      skipped.delete(part);
+      if (themeOn) {
+        if (snapshot[part]?.length) {
+          throw new ThemeError(`Some ${label.toLowerCase()} from the last undo were not put back yet. Press undo again first.`);
+        }
+        await guild.roles.fetch().catch(() => {});
+        onProgress({ part, label });
+        outcome = await applySteps(guild, pack, snapshot, reason, save, onProgress)[part]();
+      }
+    } else {
+      skipped.add(part);
+      if (themeOn) {
+        await guild.roles.fetch().catch(() => {});
+        onProgress({ part, label });
+        outcome = (await revertSteps(guild, snapshot, reason, save, onProgress)[part]()) ?? { status: 'done', detail: 'nothing to put back' };
+      }
+    }
+
+    if (row) await save();
+    await themeRepo.setSkippedParts(guild.id, [...skipped], { theme: row?.theme ?? pack.key });
+    logger.info(`Theme part ${part} ${enabled ? 'on' : 'off'} in ${guild.id} by ${actor.tag}: ${outcome.detail}`);
+    return { pack, part, enabled, themeOn, result: result(part, outcome.status, outcome.detail) };
+  } finally {
+    running.delete(guild.id);
+  }
+}
+
 function isRunning(guildId) {
   return running.has(guildId);
 }
@@ -648,12 +706,14 @@ function isRunning(guildId) {
 module.exports = {
   PACKS,
   PART_LABELS,
+  TOGGLABLE_PARTS,
   ThemeError,
   getPack,
   loadAll,
   preview,
   turnOn,
   turnOff,
+  setPartEnabled,
   renameWaitMs,
   isRunning,
 };
