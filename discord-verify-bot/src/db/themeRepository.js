@@ -6,7 +6,7 @@ const { pool } = require('./connection');
 
 async function getTheme(guildId) {
   const { rows } = await pool.query(`
-    SELECT guild_id, theme, status, snapshot, changed_by, changed_by_tag, changed_at, last_result, skipped_parts
+    SELECT guild_id, theme, status, snapshot, changed_by, changed_by_tag, changed_at, last_result, skipped_parts, hat_style
     FROM guild_themes WHERE guild_id = $1
   `, [guildId]);
   return rows[0] ?? null;
@@ -52,6 +52,14 @@ async function setSkippedParts(guildId, parts, { theme }) {
   `, [guildId, theme, JSON.stringify(parts)]);
 }
 
+// The santa hat style a mod picked for this server. Kept across turn on / turn off.
+async function setHatStyle(guildId, style, { theme }) {
+  await pool.query(`
+    INSERT INTO guild_themes (guild_id, theme, status, hat_style) VALUES ($1, $2, 'OFF', $3)
+    ON CONFLICT (guild_id) DO UPDATE SET hat_style = EXCLUDED.hat_style
+  `, [guildId, theme, style]);
+}
+
 async function saveBlob(guildId, key, mime, data) {
   await pool.query(`
     INSERT INTO guild_theme_blobs (guild_id, blob_key, mime, data) VALUES ($1, $2, $3, $4)
@@ -71,4 +79,4 @@ async function deleteBlob(guildId, key) {
   await pool.query('DELETE FROM guild_theme_blobs WHERE guild_id = $1 AND blob_key = $2', [guildId, key]);
 }
 
-module.exports = { getTheme, getAllThemes, saveTheme, saveSnapshot, setStatus, setSkippedParts, saveBlob, getBlob, deleteBlob };
+module.exports = { getTheme, getAllThemes, saveTheme, saveSnapshot, setStatus, setSkippedParts, setHatStyle, saveBlob, getBlob, deleteBlob };

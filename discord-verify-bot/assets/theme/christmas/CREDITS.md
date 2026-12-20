@@ -5,7 +5,7 @@
 | `emoji/xmas_*.png` (8 files) | Custom emoji uploaded while the theme is on, resized to 128×128 | [Microsoft Fluent Emoji](https://github.com/microsoft/fluentui-emoji) (3D style): Christmas tree, Santa Claus, Snowman, Wrapped gift, Bell, Snowflake, Deer, Glowing star | MIT (notice below) |
 | `default-banner.png` | Banner used when the server has no banner of its own | Drawn for this repo; uses Fluent Emoji tree, snowman, gift, deer and star art | MIT (Fluent parts), the rest CC0 |
 | `default-icon.png` | Server icon used when the server has no icon of its own | Drawn for this repo; uses the Fluent Emoji tree | MIT (Fluent part), the rest CC0 |
-| `santa-hat.png` | Hat laid over the server icon and the bot's server avatar | Drawn for this repo | CC0 |
+| `santa-hat-left.png`, `santa-hat-straight.png`, `santa-hat-right.png` | The same hat at three angles, laid over the server icon and the bot's server avatar (mods pick the style) | Drawn for this repo | CC0 |
 | `jingle-bells.ogg` | 4.6 s soundboard sound | Synthesized for this repo (bell tones playing the public-domain 1857 "Jingle Bells" chorus, plus sleigh-bell shimmer) | CC0 |
 
 The snowfall over the server banner is generated at runtime by `src/theme/imageCompose.js`.
