@@ -6,7 +6,7 @@ const { pool } = require('./connection');
 
 async function getTheme(guildId) {
   const { rows } = await pool.query(`
-    SELECT guild_id, theme, status, snapshot, changed_by, changed_by_tag, changed_at, last_result, skipped_parts, hat_style
+    SELECT guild_id, theme, status, snapshot, changed_by, changed_by_tag, changed_at, last_result, skipped_parts, hat_style, hat_placement
     FROM guild_themes WHERE guild_id = $1
   `, [guildId]);
   return rows[0] ?? null;
@@ -53,11 +53,12 @@ async function setSkippedParts(guildId, parts, { theme }) {
 }
 
 // The santa hat style a mod picked for this server. Kept across turn on / turn off.
-async function setHatStyle(guildId, style, { theme }) {
+// placement: a mod's own position for the hat on the server icon, or null for the style's default
+async function setHatStyle(guildId, style, { theme, placement = null }) {
   await pool.query(`
-    INSERT INTO guild_themes (guild_id, theme, status, hat_style) VALUES ($1, $2, 'OFF', $3)
-    ON CONFLICT (guild_id) DO UPDATE SET hat_style = EXCLUDED.hat_style
-  `, [guildId, theme, style]);
+    INSERT INTO guild_themes (guild_id, theme, status, hat_style, hat_placement) VALUES ($1, $2, 'OFF', $3, $4::jsonb)
+    ON CONFLICT (guild_id) DO UPDATE SET hat_style = EXCLUDED.hat_style, hat_placement = EXCLUDED.hat_placement
+  `, [guildId, theme, style, placement ? JSON.stringify(placement) : null]);
 }
 
 async function saveBlob(guildId, key, mime, data) {

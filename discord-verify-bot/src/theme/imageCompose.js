@@ -141,4 +141,9 @@ function addSnowfall(imagePng, seed = 1225) {
   return encode(img);
 }
 
-module.exports = { addSantaHat, addSnowfall, ICON_SIZE, _internal: { decode, encode, resize, drawOver } };
+// Smaller copy of a PNG, for previews
+function shrink(png, size) {
+  return encode(resize(decode(png), size, size));
+}
+
+module.exports = { shrink, addSantaHat, addSnowfall, ICON_SIZE, _internal: { decode, encode, resize, drawOver } };

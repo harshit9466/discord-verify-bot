@@ -161,6 +161,7 @@ async function initDb() {
       );
       ALTER TABLE guild_themes ADD COLUMN IF NOT EXISTS skipped_parts JSONB NOT NULL DEFAULT '[]';
       ALTER TABLE guild_themes ADD COLUMN IF NOT EXISTS hat_style     VARCHAR(20);
+      ALTER TABLE guild_themes ADD COLUMN IF NOT EXISTS hat_placement JSONB;
     `);
 
     // Never fatal: a failed backfill must not stop the bot from starting

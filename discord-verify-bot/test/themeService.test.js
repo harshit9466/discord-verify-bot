@@ -23,9 +23,9 @@ stubModule('db/themeRepository', {
   },
   async saveSnapshot(g, snapshot) { db.themes.get(g).snapshot = structuredClone(snapshot); },
   async setStatus(g, status) { db.themes.get(g).status = status; },
-  async setHatStyle(g, style, { theme }) {
+  async setHatStyle(g, style, { theme, placement = null }) {
     const prev = db.themes.get(g) ?? { theme, status: 'OFF', snapshot: {} };
-    db.themes.set(g, { ...prev, hat_style: style });
+    db.themes.set(g, { ...prev, hat_style: style, hat_placement: placement });
   },
   async setSkippedParts(g, parts, { theme }) {
     const prev = db.themes.get(g) ?? { theme, status: 'OFF', snapshot: {} };
@@ -67,6 +67,9 @@ function makeGuild() {
     async setIcon(buf) { guild.icon = buf ? newHash() : null; guild.iconRestoredFromBlob = Boolean(buf); return guild; },
     async setBanner(buf) { guild.banner = buf ? newHash() : null; return guild; },
     async fetch() { return guild; },
+    client: { user: { id: 'bot' } },
+    auditEntries: [],
+    async fetchAuditLogs() { return { entries: new FakeCollection(guild.auditEntries.map((e, i) => [String(i), e])) }; },
   };
 
   const perms = new Set([PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageRoles, PermissionFlagsBits.ManageChannels,
@@ -300,4 +303,49 @@ test('setHatStyle redraws the hat on the icon and bot avatar, leaves a hand-chan
   assert.equal(offPick.themeOn, false, 'with the theme off it only saves the pick');
   assert.equal(db.themes.get('g1').hat_style, 'right');
   await assert.rejects(service.setHatStyle(guild, 'sideways', { actor }), service.ThemeError);
+});
+
+test('a failed avatar change still saves the new icon, so the hat and Turn off keep working', { timeout: 60_000 }, async () => {
+  db.themes.clear();
+  db.blobs.clear();
+  themeState.set('g1', { status: 'OFF' });
+  const guild = makeGuild();
+  await service.turnOn(guild, { actor });
+  guild.members.editMe = async () => {
+    throw Object.assign(new Error('Invalid Form Body\navatar[AVATAR_RATE_LIMIT]: You are changing your avatar too fast.'), { code: 50035 });
+  };
+  const out = await service.setHatStyle(guild, 'left', { actor });
+  assert.deepEqual(out.results.map(r => r.status), ['done', 'failed']);
+  assert.match(out.results[1].detail, /about 10 minutes/);
+  assert.equal(db.themes.get('g1').snapshot.icon.themedHash, guild.icon, 'new icon hash saved before the avatar failed');
+
+  await service.turnOff(guild, { actor });
+  assert.ok(guild.iconRestoredFromBlob, 'Turn off still puts the original icon back');
+});
+
+test('an icon the bot changed but never recorded is recognised from the audit log', { timeout: 60_000 }, async () => {
+  db.themes.clear();
+  db.blobs.clear();
+  themeState.set('g1', { status: 'OFF' });
+  const guild = makeGuild();
+  await service.turnOn(guild, { actor });
+  // Like the Dec 21 run: the icon changed, then the hash was never saved
+  guild.icon = 'unrecorded-hash';
+  guild.auditEntries = [{ executorId: 'bot', changes: [{ key: 'icon_hash', old: 'x', new: 'unrecorded-hash' }] }];
+  const out = await service.adjustHat(guild, { actor, placement: { width: 0.7, x: 0.15, y: 0.05 } });
+  assert.equal(out.results[0].status, 'done');
+  assert.equal(out.results.length, 1, 'adjusting touches the icon only');
+  assert.deepEqual(db.themes.get('g1').hat_placement, { width: 0.7, x: 0.15, y: 0.05 });
+
+  // A change by someone else is left alone
+  guild.icon = 'mod-upload';
+  guild.auditEntries = [{ executorId: 'someMod', changes: [{ key: 'icon_hash', old: 'x', new: 'mod-upload' }] }];
+  const again = await service.adjustHat(guild, { actor, placement: { width: 0.7, x: 0.15, y: 0.05 } });
+  assert.equal(again.results[0].status, 'skipped');
+  assert.equal(guild.icon, 'mod-upload');
+});
+
+test('hatPreview draws on the saved icon without touching Discord', async () => {
+  const png = await service.hatPreview('g1', 'straight', { width: 0.6, x: 0.2, y: 0.1 });
+  assert.ok(Buffer.isBuffer(png) && png.length > 0);
 });

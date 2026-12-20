@@ -58,6 +58,7 @@ function rows(guildId, status, busy, skippedParts = [], pendingParts = {}, hat =
       return button(`verif:th:part:${part}:${skipped ? 'on' : 'off'}:${guildId}`, label, ButtonStyle.Secondary, busy);
     }),
   );
+  if (status !== STATUS.OFF) partRow.addComponents(button(`verif:th:adj:open:${guildId}`, '🎅 Adjust hat', ButtonStyle.Secondary, busy));
   const out = [main, partRow];
   if (hat) out.push(hatRow(guildId, hat.pack, hat.style, busy));
   return out;
@@ -114,7 +115,7 @@ function buildCard({ guildId, pack, row, status, previewParts, busy, renameWaitM
   if (status === STATUS.OFF && lastChangeLine(row)) lines.push(`\n${lastChangeLine(row)}`);
   embed.setDescription(lines.join('\n').slice(0, 4000));
   embed.setFooter({ text: 'Only members with Manage Server can turn the theme on or off.' });
-  return { content: '', embeds: [embed], components: rows(guildId, status, busy, skippedParts, pendingFor(row), { pack, style: row?.hat_style }) };
+  return { content: '', embeds: [embed], attachments: [], components: rows(guildId, status, busy, skippedParts, pendingFor(row), { pack, style: row?.hat_style }) };
 }
 
 function buildWorking(pack, turningOn, step) {
@@ -171,6 +172,7 @@ function buildHatWorking(style) {
   return {
     content: '',
     embeds: [new EmbedBuilder().setColor(COLOR.GREY).setTitle(`⏳ Changing the santa hat to ${style.label.toLowerCase()}…`).setDescription('This takes a few seconds.')],
+    attachments: [],
     components: [],
   };
 }
@@ -180,13 +182,45 @@ function buildHatResult(guildId, { pack, style, themeOn, results }, status, row)
   const anyDone = results.some(r => r.status === 'done');
   const title = !themeOn
     ? `🎅 Hat set to ${style.label.toLowerCase()} for next time`
-    : anyDone ? `🎅 Hat changed to ${style.label.toLowerCase()}` : '🎅 Hat style saved, nothing to redraw';
+    : anyDone ? '🎅 Hat updated' : results.some(r => r.status === 'failed') ? '⚠️ Hat not changed' : '🎅 Hat saved, nothing to redraw';
   let description = themeOn ? lines.join('\n') : 'The theme is off, so nothing changed now. This hat is used the next time it is turned on.';
   if (anyDone) description += '\n\nDiscord can take a minute to show the new image everywhere.';
   return {
     content: '',
     embeds: [new EmbedBuilder().setColor(anyDone || !themeOn ? COLOR.GREEN : COLOR.GREY).setTitle(title).setDescription(description)],
+    attachments: [],
     components: rows(guildId, status, false, row?.skipped_parts ?? [], pendingFor(row), { pack, style: row?.hat_style }),
+  };
+}
+
+// ---- Hat adjuster: a live preview of the server icon and buttons to move the hat ----
+const PREVIEW_NAME = 'hat-preview.png';
+
+function buildHatAdjuster(guildId, { previewPng, placement, styleLabel, notice = null }) {
+  const pct = v => `${Math.round(v * 100)}%`;
+  const lines = [
+    'Move the hat until it sits on the head, then press **Apply to server icon**. Nothing changes on the server until you do.',
+    '',
+    `Style: ${styleLabel} · size ${pct(placement.width)} · left ${pct(placement.x)} · top ${pct(placement.y)}`,
+    'Discord shows the icon with rounded corners, so keep the hat away from the very corners.',
+  ];
+  if (notice) lines.unshift(notice, '');
+  const embed = new EmbedBuilder()
+    .setColor(COLOR.RED)
+    .setTitle('🎅 Adjust the santa hat')
+    .setDescription(lines.join('\n'))
+    .setImage(`attachment://${PREVIEW_NAME}`);
+  const op = (name, label, style = ButtonStyle.Secondary) => button(`verif:th:adj:${name}:${guildId}`, label, style);
+  return {
+    content: '',
+    embeds: [embed],
+    files: [{ attachment: previewPng, name: PREVIEW_NAME }],
+    attachments: [],
+    components: [
+      new ActionRowBuilder().addComponents(op('left', '⬅️'), op('up', '⬆️'), op('down', '⬇️'), op('right', '➡️')),
+      new ActionRowBuilder().addComponents(op('bigger', '➕ Bigger'), op('smaller', '➖ Smaller'), op('reset', '↺ Start over')),
+      new ActionRowBuilder().addComponents(op('apply', '✅ Apply to server icon', ButtonStyle.Success), op('back', '↩ Back')),
+    ],
   };
 }
 
@@ -205,8 +239,9 @@ function buildError(guildId, text) {
   return {
     content: '',
     embeds: [new EmbedBuilder().setColor(COLOR.FAIL).setTitle('❌ That didn\'t work').setDescription(text)],
+    attachments: [],
     components: [new ActionRowBuilder().addComponents(button(`verif:th:view:${guildId}`, '🔄 Refresh'))],
   };
 }
 
-module.exports = { buildCard, buildWorking, buildResult, buildLogText, buildError, buildPartWorking, buildPartResult, buildPartLogText, buildHatWorking, buildHatResult };
+module.exports = { buildCard, buildWorking, buildResult, buildLogText, buildError, buildPartWorking, buildPartResult, buildPartLogText, buildHatWorking, buildHatResult, buildHatAdjuster };

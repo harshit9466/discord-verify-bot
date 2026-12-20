@@ -16,6 +16,24 @@ const service    = require('./themeService');
 const view       = require('./themeView');
 
 const EPHEMERAL = MessageFlags.Ephemeral;
+const plan = require('./themePlan');
+const { shrink } = require('./imageCompose');
+
+// Draft hat placements while a mod uses the adjuster, per mod and server. Nothing here
+// touches the server until Apply; a lost draft (restart, 30 min idle) just starts over.
+const ADJUST_TTL_MS = 30 * 60 * 1000;
+const PREVIEW_SIZE = 256;
+const drafts = new Map();
+
+function draftKey(guildId, userId) {
+  return `${guildId}:${userId}`;
+}
+
+function getDraft(guildId, userId) {
+  const d = drafts.get(draftKey(guildId, userId));
+  if (!d || Date.now() - d.at > ADJUST_TTL_MS) return null;
+  return d;
+}
 const DEFAULT_THEME = 'christmas';
 // Editing the ephemeral card faster than this gains nothing and spends rate limit
 const PROGRESS_EDIT_MS = 2500;
@@ -145,9 +163,64 @@ async function runHatStyle(interaction, guildId) {
   }
 }
 
+async function renderAdjuster(interaction, guildId, draft, notice = null) {
+  const png = await service.hatPreview(guildId, draft.styleKey, draft.placement);
+  if (!png) {
+    return interaction.editReply(view.buildError(guildId, 'The server\'s original icon is animated, so the hat can\'t be previewed or moved here. Turning the theme off and on draws it again.'));
+  }
+  const { pack } = await service.currentHat(guildId);
+  return interaction.editReply(view.buildHatAdjuster(guildId, {
+    previewPng: shrink(png, PREVIEW_SIZE),
+    placement: draft.placement,
+    styleLabel: pack.hatStyles[draft.styleKey]?.label ?? draft.styleKey,
+    notice,
+  }));
+}
+
+// verif:th:adj:{op}:{guildId}
+async function runAdjust(interaction, op, guildId) {
+  const guild = guildOf(interaction, guildId);
+  await interaction.deferUpdate();
+  try {
+    if (op === 'back') {
+      drafts.delete(draftKey(guildId, interaction.user.id));
+      return interaction.editReply(await buildCardFor(guild));
+    }
+
+    let draft = getDraft(guildId, interaction.user.id);
+    if (op === 'open' || op === 'reset' || !draft) {
+      const current = await service.currentHat(guildId);
+      if (!current.themeOn) return interaction.editReply(view.buildError(guildId, 'Turn the theme on first; the hat is adjusted on the live icon.'));
+      const placement = op === 'reset' ? current.pack.hatStyles[current.styleKey].placement : current.placement;
+      draft = { styleKey: current.styleKey, placement: { ...placement }, at: Date.now() };
+      drafts.set(draftKey(guildId, interaction.user.id), draft);
+      if (op === 'open' || op === 'reset') return renderAdjuster(interaction, guildId, draft);
+    }
+
+    if (op === 'apply') {
+      await interaction.editReply(view.buildHatWorking({ label: 'your position' }));
+      const actor = { id: interaction.user.id, tag: interaction.user.tag };
+      const outcome = await service.adjustHat(guild, { actor, placement: draft.placement });
+      drafts.delete(draftKey(guildId, interaction.user.id));
+      const row = await themeRepo.getTheme(guildId).catch(() => null);
+      await interaction.editReply(view.buildHatResult(guildId, outcome, themeState.get(guildId).status, row));
+      await postToLog(guild, [`🎅 Santa hat moved by ${actor.tag}`, ...outcome.results.map(r => `${r.label}: ${r.detail}`)].join('\n'));
+      return;
+    }
+
+    draft.placement = plan.moveHat(draft.placement, op);
+    draft.at = Date.now();
+    await renderAdjuster(interaction, guildId, draft);
+  } catch (err) {
+    const text = err instanceof service.ThemeError ? err.message : 'Could not update the hat preview. Nothing on the server changed. Check the bot logs.';
+    if (!(err instanceof service.ThemeError)) logger.error('Theme hat adjuster failed:', { error: err.message, stack: err.stack });
+    await interaction.editReply(view.buildError(guildId, text)).catch(() => {});
+  }
+}
+
 async function handleButton(interaction, parts) {
   const action  = parts[2];
-  const guildId = action === 'part' ? parts[5] : parts[3];
+  const guildId = action === 'part' ? parts[5] : action === 'adj' ? parts[4] : parts[3];
   if (!canManageTheme(interaction)) {
     return interaction.reply({ content: 'The theme needs **Manage Server**.', flags: EPHEMERAL });
   }
@@ -165,6 +238,8 @@ async function handleButton(interaction, parts) {
     await runToggle(interaction, guildId, false);
   } else if (action === 'part') {
     await runPartToggle(interaction, parts);
+  } else if (action === 'adj') {
+    await runAdjust(interaction, parts[3], guildId);
   }
 }
 

@@ -10,7 +10,7 @@
 // ============================================================
 
 const fs = require('fs');
-const { ChannelType, PermissionFlagsBits } = require('discord.js');
+const { AuditLogEvent, ChannelType, PermissionFlagsBits } = require('discord.js');
 const logger = require('../utils/logger');
 const themeRepo = require('../db/themeRepository');
 const themeState = require('./themeState');
@@ -55,10 +55,10 @@ const SKIPPED_BY_MOD = 'switched off by a mod for this server';
 
 const running = new Set();
 
-function applySteps(guild, pack, snapshot, reason, save, onProgress, hatStyle) {
+function applySteps(guild, pack, snapshot, reason, save, onProgress, hat = {}) {
   return {
-    botLook:  () => applyBotLook(guild, pack, snapshot, reason, hatStyle),
-    icon:     () => applyIcon(guild, pack, snapshot, reason, hatStyle),
+    botLook:  () => applyBotLook(guild, pack, snapshot, reason, hat.style),
+    icon:     () => applyIcon(guild, pack, snapshot, reason, hat.style, hat.placement),
     banner:   () => applyBanner(guild, pack, snapshot, reason),
     roles:    () => applyRoles(guild, pack, snapshot, reason, save),
     emoji:    () => applyEmoji(guild, pack, snapshot, reason),
@@ -119,6 +119,7 @@ function result(part, status, detail) {
 }
 
 function friendlyError(err) {
+  if (/AVATAR_RATE_LIMIT/.test(err?.message ?? '')) return 'Discord only lets the bot change its avatar a few times in a short while; try again in about 10 minutes';
   if (err?.code === 50013) return 'the bot is missing a permission for this';
   if (err?.code === 50035) return 'Discord refused the new value';
   if (err?.code === 30008) return 'the server has no free emoji slots';
@@ -250,7 +251,7 @@ async function turnOn(guild, { actor, packKey = 'christmas', onProgress = () => 
     await guild.roles.fetch().catch(() => {});
     await guild.emojis.fetch().catch(() => {});
 
-    const steps = applySteps(guild, pack, snapshot, reason, save, onProgress, row?.hat_style);
+    const steps = applySteps(guild, pack, snapshot, reason, save, onProgress, hatSettings(pack, row));
     const skippedByMod = new Set(row?.skipped_parts ?? []);
     for (const part of APPLY_ORDER) {
       if (skippedByMod.has(part)) {
@@ -287,9 +288,39 @@ function resolveHatStyle(pack, key) {
   return pack.hatStyles[key] ? key : pack.defaultHatStyle;
 }
 
-function hatOn(basePng, pack, styleKey) {
+function hatOn(basePng, pack, styleKey, placement = null) {
   const style = pack.hatStyles[resolveHatStyle(pack, styleKey)];
-  return addSantaHat(basePng, fs.readFileSync(style.file), style.placement);
+  return addSantaHat(basePng, fs.readFileSync(style.file), placement ?? style.placement);
+}
+
+// Is the server's current icon (or banner) one the theme put up? Normally the stored hash
+// says so. If a run was cut off between changing the image and saving its hash, the audit
+// log can still show the bot made the latest change; then the stored hash is corrected.
+// When the audit log can't be read, entry.unverified is set so the result can say why.
+async function imageIsOurs(guild, key, entry) {
+  const current = key === 'icon' ? guild.icon : guild.banner;
+  delete entry.unverified;
+  if (current === entry.themedHash) return true;
+  if (!current) return false;
+  try {
+    const logs = await guild.fetchAuditLogs({ type: AuditLogEvent.GuildUpdate, limit: 10 });
+    const latest = [...logs.entries.values()].find(e => e.changes?.some(c => c.key === `${key}_hash`));
+    const change = latest?.changes.find(c => c.key === `${key}_hash`);
+    if (latest && latest.executorId === guild.client.user.id && change?.new === current) {
+      entry.themedHash = current;
+      return true;
+    }
+  } catch (err) {
+    logger.warn(`Theme: could not read the audit log in ${guild.id}: ${err.message}`);
+    entry.unverified = true;
+  }
+  return false;
+}
+
+function notOursDetail(entry, what) {
+  return entry.unverified
+    ? `the ${what} changed and the bot couldn't check who changed it (it needs View Audit Log), so it was left as it is`
+    : 'changed by hand, left as it is';
 }
 
 async function applyBotLook(guild, pack, snapshot, reason, hatStyle) {
@@ -326,7 +357,7 @@ async function applyBotLook(guild, pack, snapshot, reason, hatStyle) {
   return { status: skipped.length ? 'partial' : 'done', detail: skipped.length ? `skipped ${skipped.join(', ')}` : 'santa hat avatar and nickname in this server' };
 }
 
-async function applyIcon(guild, pack, snapshot, reason, hatStyle) {
+async function applyIcon(guild, pack, snapshot, reason, hatStyle, hatPlacement = null) {
   if (!botCan(guild, PermissionFlagsBits.ManageGuild)) return { status: 'skipped', detail: 'bot lacks Manage Server' };
   const hadOwn = Boolean(guild.icon);
   let themed;
@@ -335,7 +366,7 @@ async function applyIcon(guild, pack, snapshot, reason, hatStyle) {
     await themeRepo.saveBlob(guild.id, 'icon', isAnimated(guild.icon) ? 'image/gif' : 'image/png', original);
     const base = await download(guild.iconURL({ extension: 'png', forceStatic: true, size: 512 }));
     await themeRepo.saveBlob(guild.id, 'icon_base', 'image/png', base);
-    themed = hatOn(base, pack, hatStyle);
+    themed = hatOn(base, pack, hatStyle, hatPlacement);
   } else {
     themed = fs.readFileSync(pack.assets.defaultIcon);
   }
@@ -632,10 +663,10 @@ async function revertRoles(guild, snapshot, reason, save) {
 async function revertImage(guild, snapshot, key, reason) {
   const entry = snapshot[key];
   if (!entry) return null;
-  const current = key === 'icon' ? guild.icon : guild.banner;
-  if (current !== entry.themedHash) {
+  if (!(await imageIsOurs(guild, key, entry))) {
+    const detail = notOursDetail(entry, key);
     delete snapshot[key];
-    return { status: 'done', detail: 'changed by hand, left as it is' };
+    return { status: entry.unverified ? 'partial' : 'done', detail };
   }
   const blob = entry.hadOwn ? await themeRepo.getBlob(guild.id, key) : null;
   if (entry.hadOwn && !blob) throw new Error(`the saved original ${key} is missing`);
@@ -698,7 +729,7 @@ async function setPartEnabled(guild, part, enabled, { actor, onProgress = () => 
         }
         await guild.roles.fetch().catch(() => {});
         onProgress({ part, label });
-        outcome = await applySteps(guild, pack, snapshot, reason, save, onProgress, row.hat_style)[part]();
+        outcome = await applySteps(guild, pack, snapshot, reason, save, onProgress, hatSettings(pack, row))[part]();
       }
     } else {
       skipped.add(part);
@@ -734,64 +765,115 @@ async function beforeHatPng(guildId, baseKey, originalKey) {
   return null;
 }
 
+// Settings a hat is drawn with: the style's art, and on the server icon a mod's own
+// placement if they set one with the adjuster (the bot avatar always uses the style's own)
+function hatSettings(pack, row) {
+  return { style: resolveHatStyle(pack, row?.hat_style), placement: row?.hat_placement ?? null };
+}
+
 async function setHatStyle(guild, styleKey, { actor }) {
+  return applyHat(guild, { actor, styleKey, placement: null, iconOnly: false });
+}
+
+// The adjuster's Apply: keeps the style, stores the mod's placement, redraws the icon only
+async function adjustHat(guild, { actor, placement }) {
+  return applyHat(guild, { actor, styleKey: null, placement: plan.clampPlacement(placement), iconOnly: true });
+}
+
+async function applyHat(guild, { actor, styleKey, placement, iconOnly }) {
   const row = await claimAndLoad(guild.id);
   try {
     const pack = getPack(row?.theme ?? 'christmas');
-    if (!pack.hatStyles[styleKey]) throw new ThemeError('Unknown hat style.');
-    await themeRepo.setHatStyle(guild.id, styleKey, { theme: pack.key });
-    const style = pack.hatStyles[styleKey];
+    const key = styleKey ?? resolveHatStyle(pack, row?.hat_style);
+    if (!pack.hatStyles[key]) throw new ThemeError('Unknown hat style.');
+    await themeRepo.setHatStyle(guild.id, key, { theme: pack.key, placement });
+    const style = pack.hatStyles[key];
     if (!row || row.status === STATUS.OFF) {
-      logger.info(`Theme hat style set to ${styleKey} in ${guild.id} by ${actor.tag} (theme off)`);
+      logger.info(`Theme hat set to ${key} in ${guild.id} by ${actor.tag} (theme off)`);
       return { pack, style, themeOn: false, results: [] };
     }
     const snapshot = row.snapshot ?? {};
-    const reason = `${pack.label} theme hat changed to ${style.label.toLowerCase()} by ${actor.tag}`;
+    const save = () => themeRepo.saveSnapshot(guild.id, snapshot);
+    const reason = `${pack.label} theme hat changed by ${actor.tag}`;
     await guild.fetch().catch(() => {});
-    const me = await guild.members.fetchMe({ force: true }).catch(() => guild.members.me);
     const results = [];
 
-    const icon = snapshot.icon;
-    if (!icon) {
-      results.push(result('icon', 'skipped', 'the theme did not change the icon'));
-    } else if (!icon.hadOwn) {
-      results.push(result('icon', 'skipped', 'it is the festive icon, which has no hat'));
-    } else if (guild.icon !== icon.themedHash) {
-      results.push(result('icon', 'skipped', 'changed by hand, left as it is'));
-    } else {
-      const base = await beforeHatPng(guild.id, 'icon_base', 'icon');
-      if (!base) {
-        results.push(result('icon', 'skipped', 'the original icon is animated, turn the theme off and on to redraw it'));
+    // Each image is saved the moment it changes, so a failure on the next one can't leave
+    // the snapshot pointing at an image that is no longer up (which would block Turn off).
+    try {
+      const icon = snapshot.icon;
+      if (!icon) {
+        results.push(result('icon', 'skipped', 'the theme did not change the icon'));
+      } else if (!icon.hadOwn) {
+        results.push(result('icon', 'skipped', 'it is the festive icon, which has no hat'));
+      } else if (!(await imageIsOurs(guild, 'icon', icon))) {
+        results.push(result('icon', 'skipped', notOursDetail(icon, 'icon')));
       } else {
-        const updated = await guild.setIcon(hatOn(base, pack, styleKey), reason);
-        icon.themedHash = updated.icon ?? null;
-        results.push(result('icon', 'done', 'new hat on the icon'));
+        const base = await beforeHatPng(guild.id, 'icon_base', 'icon');
+        if (!base) {
+          results.push(result('icon', 'skipped', 'the original icon is animated, turn the theme off and on to redraw it'));
+        } else {
+          const updated = await guild.setIcon(hatOn(base, pack, key, placement), reason);
+          icon.themedHash = updated.icon ?? null;
+          await save();
+          results.push(result('icon', 'done', 'new hat on the server icon'));
+        }
+      }
+    } catch (err) {
+      logger.warn(`Theme hat: icon failed in ${guild.id}: ${err.message}`);
+      results.push(result('icon', 'failed', friendlyError(err)));
+    }
+
+    if (!iconOnly) {
+      try {
+        const me = await guild.members.fetchMe({ force: true }).catch(() => guild.members.me);
+        const avatar = snapshot.avatar;
+        if (!avatar) {
+          results.push(result('botLook', 'skipped', 'the theme did not change the bot avatar'));
+        } else if (me.avatar !== avatar.themedHash) {
+          results.push(result('botLook', 'skipped', 'avatar changed by hand, left as it is'));
+        } else {
+          let base = await beforeHatPng(guild.id, 'bot_avatar_base', 'bot_avatar');
+          if (!base && !avatar.hadOwn) base = await download(me.user.displayAvatarURL({ extension: 'png', forceStatic: true, size: 512 }));
+          if (!base) {
+            results.push(result('botLook', 'skipped', 'the bot\'s original server avatar is animated'));
+          } else {
+            const updated = await guild.members.editMe({ avatar: hatOn(base, pack, key), reason });
+            avatar.themedHash = updated.avatar ?? null;
+            await save();
+            results.push(result('botLook', 'done', 'new hat on the bot avatar'));
+          }
+        }
+      } catch (err) {
+        logger.warn(`Theme hat: bot avatar failed in ${guild.id}: ${err.message}`);
+        results.push(result('botLook', 'failed', friendlyError(err)));
       }
     }
 
-    const avatar = snapshot.avatar;
-    if (!avatar) {
-      results.push(result('botLook', 'skipped', 'the theme did not change the bot avatar'));
-    } else if (me.avatar !== avatar.themedHash) {
-      results.push(result('botLook', 'skipped', 'avatar changed by hand, left as it is'));
-    } else {
-      let base = await beforeHatPng(guild.id, 'bot_avatar_base', 'bot_avatar');
-      if (!base && !avatar.hadOwn) base = await download(me.user.displayAvatarURL({ extension: 'png', forceStatic: true, size: 512 }));
-      if (!base) {
-        results.push(result('botLook', 'skipped', 'the bot\'s original server avatar is animated'));
-      } else {
-        const updated = await guild.members.editMe({ avatar: hatOn(base, pack, styleKey), reason });
-        avatar.themedHash = updated.avatar ?? null;
-        results.push(result('botLook', 'done', 'new hat on the bot avatar'));
-      }
-    }
-
-    await themeRepo.saveSnapshot(guild.id, snapshot);
-    logger.info(`Theme hat set to ${styleKey} in ${guild.id} by ${actor.tag}: ${results.map(r => `${r.part}=${r.status}`).join(', ')}`);
+    await save();
+    logger.info(`Theme hat set to ${key}${placement ? ' (adjusted)' : ''} in ${guild.id} by ${actor.tag}: ${results.map(r => `${r.part}=${r.status}`).join(', ')}`);
     return { pack, style, themeOn: true, results };
   } finally {
     running.delete(guild.id);
   }
+}
+
+// Adjuster preview: the server icon as it looked before the hat, with the hat drawn at
+// a draft placement. Changes nothing on Discord.
+async function hatPreview(guildId, styleKey, placement) {
+  const row = await themeRepo.getTheme(guildId);
+  const pack = getPack(row?.theme ?? 'christmas');
+  const base = await beforeHatPng(guildId, 'icon_base', 'icon');
+  if (!base) return null;
+  return hatOn(base, pack, styleKey ?? row?.hat_style, placement);
+}
+
+// Where the adjuster starts: the saved placement, or the style's own
+async function currentHat(guildId) {
+  const row = await themeRepo.getTheme(guildId);
+  const pack = getPack(row?.theme ?? 'christmas');
+  const { style, placement } = hatSettings(pack, row);
+  return { pack, styleKey: style, placement: placement ?? pack.hatStyles[style].placement, themeOn: Boolean(row) && row.status !== STATUS.OFF };
 }
 
 function isRunning(guildId) {
@@ -810,6 +892,9 @@ module.exports = {
   turnOff,
   setPartEnabled,
   setHatStyle,
+  adjustHat,
+  hatPreview,
+  currentHat,
   renameWaitMs,
   isRunning,
 };

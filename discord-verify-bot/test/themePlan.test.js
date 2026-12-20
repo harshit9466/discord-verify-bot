@@ -124,3 +124,23 @@ test('planRoleRestore_whenServerLostEnhancedColors_shouldRestoreMainColorAndFlag
   assert.deepEqual(kept.edit.colors, change.before.colors);
   assert.equal(kept.flattened, false);
 });
+
+test('moveHat_shouldMoveByStepsAndClamp', () => {
+  const p = { width: 0.5, x: 0.2, y: 0.1 };
+  assert.equal(plan.moveHat(p, 'right').x, 0.23);
+  assert.equal(plan.moveHat(p, 'up').y, 0.07);
+  let far = p;
+  for (let i = 0; i < 100; i++) far = plan.moveHat(far, 'left');
+  assert.equal(far.x, plan.HAT_LIMITS.x[0]);
+});
+
+test('moveHat_bigger_shouldKeepTheHatCentred', () => {
+  const p = { width: 0.5, x: 0.2, y: 0.1 };
+  const b = plan.moveHat(p, 'bigger');
+  assert.equal(b.width, 0.54);
+  assert.ok(Math.abs((b.x + b.width / 2) - (p.x + p.width / 2)) < 0.001);
+});
+
+test('clampPlacement_shouldRejectJunk', () => {
+  assert.deepEqual(plan.clampPlacement({ width: 'x', x: 5, y: -5 }), { width: 0.2, x: 0.9, y: -0.3 });
+});
