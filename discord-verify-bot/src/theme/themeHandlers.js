@@ -112,7 +112,7 @@ async function runPartToggle(interaction, parts) {
   try {
     const outcome = await service.setPartEnabled(guild, part, enabled, { actor });
     const row = await themeRepo.getTheme(guildId).catch(() => null);
-    await interaction.editReply(view.buildPartResult(guildId, outcome, themeState.get(guildId).status, row?.skipped_parts ?? [])).catch(() => {});
+    await interaction.editReply(view.buildPartResult(guildId, outcome, themeState.get(guildId).status, row)).catch(() => {});
     await postToLog(guild, view.buildPartLogText(actor.tag, outcome));
   } catch (err) {
     const text = err instanceof service.ThemeError

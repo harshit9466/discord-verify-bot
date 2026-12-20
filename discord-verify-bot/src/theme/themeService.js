@@ -542,7 +542,7 @@ function restoreSummary(noun, { restored, kept, gone, failed }) {
   const bits = [`${restored} ${noun} put back`];
   if (kept) bits.push(`${kept} changed by hand, left as they are`);
   if (gone) bits.push(`${gone} deleted meanwhile`);
-  if (failed) bits.push(`${failed} failed, press Turn off again to retry`);
+  if (failed) bits.push(`${failed} failed, press the same button again to retry`);
   return { status: failed ? 'partial' : 'done', detail: bits.join('; '), retry: failed > 0 };
 }
 
@@ -598,16 +598,23 @@ async function revertEmoji(guild, snapshot, reason) {
 
 async function revertRoles(guild, snapshot, reason, save) {
   if (!snapshot.roles?.length) return null;
+  const features = roleFeatures(guild);
+  let flattened = 0;
   const counts = await restoreList(snapshot.roles, async change => {
     const role = guild.roles.cache.get(change.roleId);
     if (!role) return 'gone';
-    const { edit, keptByHand } = plan.planRoleRestore(change, { colors: role.colors, unicodeEmoji: role.unicodeEmoji, icon: role.icon });
-    if (!edit) return keptByHand ? 'kept' : 'restored';
-    await guild.roles.edit(role.id, { ...edit, reason });
+    const restore = plan.planRoleRestore(change, { colors: role.colors, unicodeEmoji: role.unicodeEmoji, icon: role.icon }, features);
+    if (!restore.edit) return restore.keptByHand ? 'kept' : 'restored';
+    await guild.roles.edit(role.id, { ...restore.edit, reason });
+    if (restore.flattened) flattened++;
     await sleep(ROLE_PAUSE_MS);
     return 'restored';
   }, save);
-  return restoreSummary('roles', counts);
+  const summary = restoreSummary('roles', counts);
+  if (flattened) {
+    summary.detail += `; ${flattened} had a gradient color from when the server had boost level 2, so they got their main color back (gradients need level 2 again)`;
+  }
+  return summary;
 }
 
 async function revertImage(guild, snapshot, key, reason) {

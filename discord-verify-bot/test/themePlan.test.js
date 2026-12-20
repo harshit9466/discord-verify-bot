@@ -62,7 +62,7 @@ test('planRoleChanges_shouldSkipManagedUneditableAndUncoloredRoles', () => {
 });
 
 test('planRoleChanges_shouldRecordOriginalColorsForRestore', () => {
-  const [change] = plan.planRoleChanges([role('g', 1, { colors: { primaryColor: 1, secondaryColor: 2, tertiaryColor: null } })], pack, NO_FEATURES);
+  const [change] = plan.planRoleChanges([role('g', 1, { colors: { primaryColor: 1, secondaryColor: 2, tertiaryColor: null } })], pack, { enhancedColors: true, roleIcons: false });
   assert.deepEqual(change.before.colors, { primaryColor: 1, secondaryColor: 2, tertiaryColor: null });
 });
 
@@ -102,4 +102,25 @@ test('planRoleRestore_whenModUploadedIconImage_shouldKeepIt', () => {
   const { edit } = plan.planRoleRestore(change, { colors: change.after.colors, unicodeEmoji: change.after.unicodeEmoji, icon: 'newhash' });
   assert.equal(edit.unicodeEmoji, undefined);
   assert.ok(edit.colors);
+});
+
+test('planRoleChanges_whenGradientRoleWithoutEnhancedColors_shouldLeaveItAlone', () => {
+  const gradient = role('grad', 2, { colors: { primaryColor: 1, secondaryColor: 2, tertiaryColor: null } });
+  const changes = plan.planRoleChanges([gradient, role('solid', 1)], pack, NO_FEATURES);
+  assert.deepEqual(changes.map(c => c.roleId), ['solid']);
+});
+
+test('planRoleRestore_whenServerLostEnhancedColors_shouldRestoreMainColorAndFlagIt', () => {
+  const change = {
+    roleId: 'grad',
+    before: { colors: { primaryColor: 0x111111, secondaryColor: 0x222222, tertiaryColor: null }, unicodeEmoji: null },
+    after: { colors: { primaryColor: pack.colors.RED, secondaryColor: null, tertiaryColor: null } },
+  };
+  const current = { colors: change.after.colors, unicodeEmoji: null, icon: null };
+  const lost = plan.planRoleRestore(change, current, { enhancedColors: false });
+  assert.deepEqual(lost.edit.colors, { primaryColor: 0x111111, secondaryColor: null, tertiaryColor: null });
+  assert.equal(lost.flattened, true);
+  const kept = plan.planRoleRestore(change, current, { enhancedColors: true });
+  assert.deepEqual(kept.edit.colors, change.before.colors);
+  assert.equal(kept.flattened, false);
 });
