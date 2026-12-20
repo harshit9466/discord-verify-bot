@@ -19,12 +19,14 @@ const PART_BUTTONS = {
 };
 
 // pendingParts: switched-off parts with roles still waiting to be put back after a failure
+// Shows the saved pick as selected. Before any pick there is no selection, so choosing
+// the default style still fires and redraws (Discord sends nothing for re-picking it).
 function hatRow(guildId, pack, currentStyle, busy) {
-  const current = pack.hatStyles[currentStyle] ? currentStyle : pack.defaultHatStyle;
+  const current = pack.hatStyles[currentStyle] ? currentStyle : null;
   return new ActionRowBuilder().addComponents(
     new StringSelectMenuBuilder()
       .setCustomId(`verif:th:hat:${guildId}`)
-      .setPlaceholder('🎅 Santa hat style')
+      .setPlaceholder(`🎅 Santa hat style (default: ${pack.hatStyles[pack.defaultHatStyle].label.toLowerCase()})`)
       .setDisabled(busy)
       .addOptions(Object.entries(pack.hatStyles).map(([key, style]) =>
         new StringSelectMenuOptionBuilder()
