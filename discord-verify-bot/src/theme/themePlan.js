@@ -46,6 +46,13 @@ function normalizeColors(colors) {
   };
 }
 
+// A gradient or holographic role. Without ENHANCED_ROLE_COLORS (boost level 2) Discord
+// refuses to set those extra colors, so such a role's look can't be put back exactly.
+function hasExtraColors(colors) {
+  const c = normalizeColors(colors);
+  return c.secondaryColor !== null || c.tertiaryColor !== null;
+}
+
 function sameColors(a, b) {
   const x = normalizeColors(a);
   const y = normalizeColors(b);
@@ -82,6 +89,8 @@ function planRoleChanges(roles, pack, features) {
 
   usable
     .filter(r => normalizeColors(r.colors).primaryColor !== 0)
+    // Recoloring a gradient role on a server that can't set gradients would lose its gradient for good
+    .filter(r => features.enhancedColors || !hasExtraColors(r.colors))
     .forEach((role, i) => {
       const colors = features.enhancedColors
         ? (([p, s]) => ({ primaryColor: p, secondaryColor: s, tertiaryColor: null }))(pack.roleGradients[i % pack.roleGradients.length])
@@ -103,20 +112,33 @@ function planRoleChanges(roles, pack, features) {
 /**
  * What to put back for one role on turn-off. Only fields still holding the themed value
  * are restored, so a color a mod picked by hand while the theme was on is kept.
- * Returns { edit, keptByHand } where edit is null when nothing needs to change.
+ * features: what the server can set now ({ enhancedColors }). A gradient role on a server
+ * that has since lost ENHANCED_ROLE_COLORS gets its main color back (all Discord shows there)
+ * and is reported as flattened.
+ * Returns { edit, keptByHand, flattened } where edit is null when nothing needs to change.
  */
-function planRoleRestore(change, current) {
+function planRoleRestore(change, current, features = { enhancedColors: true }) {
   const edit = {};
   let keptByHand = false;
+  let flattened = false;
   if (change.after.colors) {
-    if (sameColors(current.colors, change.after.colors)) edit.colors = normalizeColors(change.before.colors);
-    else keptByHand = true;
+    if (sameColors(current.colors, change.after.colors)) {
+      const before = normalizeColors(change.before.colors);
+      if (!features.enhancedColors && hasExtraColors(before)) {
+        edit.colors = { primaryColor: before.primaryColor, secondaryColor: null, tertiaryColor: null };
+        flattened = true;
+      } else {
+        edit.colors = before;
+      }
+    } else {
+      keptByHand = true;
+    }
   }
   if (change.after.unicodeEmoji) {
     if ((current.unicodeEmoji ?? null) === change.after.unicodeEmoji && !current.icon) edit.unicodeEmoji = change.before.unicodeEmoji;
     else keptByHand = true;
   }
-  return { edit: Object.keys(edit).length ? edit : null, keptByHand };
+  return { edit: Object.keys(edit).length ? edit : null, keptByHand, flattened };
 }
 
 module.exports = {
@@ -129,6 +151,7 @@ module.exports = {
   freeSlots,
   sameColors,
   normalizeColors,
+  hasExtraColors,
   planRoleChanges,
   planRoleRestore,
 };

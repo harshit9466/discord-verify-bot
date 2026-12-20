@@ -245,3 +245,27 @@ test('undoing role colors alone puts roles back, keeps the rest themed, and late
 test('setPartEnabled refuses parts that cannot be switched on their own', async () => {
   await assert.rejects(service.setPartEnabled(makeGuild(), 'icon', false, { actor }), service.ThemeError);
 });
+
+test('undo on a server without gradient colors restores the main color of a gradient role saved by an older version', { timeout: 60_000 }, async () => {
+  db.themes.clear();
+  themeState.set('g1', { status: 'OFF' });
+  const guild = makeGuild();
+  // Like Discord: extra colors are refused without ENHANCED_ROLE_COLORS
+  const realEdit = guild.roles.edit;
+  guild.roles.edit = async (id, opts) => {
+    if (opts.colors && (opts.colors.secondaryColor || opts.colors.tertiaryColor) && !guild.features.includes('ENHANCED_ROLE_COLORS')) {
+      throw Object.assign(new Error('Missing guild feature'), { code: 50101 });
+    }
+    return realEdit(id, opts);
+  };
+  await service.turnOn(guild, { actor });
+  // The snapshot an older version wrote for a role that once had a gradient
+  const snap = db.themes.get('g1').snapshot;
+  snap.roles.find(c => c.roleId === 'member').before.colors = { primaryColor: 0x00AA00, secondaryColor: 0x0000AA, tertiaryColor: null };
+
+  const undo = await service.setPartEnabled(guild, 'roles', false, { actor });
+  assert.equal(undo.result.status, 'done', undo.result.detail);
+  assert.match(undo.result.detail, /1 had a gradient color/);
+  assert.equal(guild.roles.cache.get('member').colors.primaryColor, 0x00AA00);
+  assert.equal(db.themes.get('g1').snapshot.roles.length, 0, 'nothing left to retry');
+});
