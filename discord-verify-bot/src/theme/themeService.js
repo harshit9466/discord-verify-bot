@@ -283,6 +283,10 @@ async function turnOn(guild, { actor, packKey = 'christmas', onProgress = () => 
   }
 }
 
+function hatOn(basePng, pack) {
+  return addSantaHat(basePng, fs.readFileSync(pack.assets.hat), pack.hatPlacement);
+}
+
 async function applyBotLook(guild, pack, snapshot, reason) {
   const me = guild.members.me;
   const done = [];
@@ -307,8 +311,10 @@ async function applyBotLook(guild, pack, snapshot, reason) {
   const base = await download(hadOwn
     ? me.avatarURL({ extension: 'png', forceStatic: true, size: 512 })
     : me.user.displayAvatarURL({ extension: 'png', forceStatic: true, size: 512 }));
+  // A still PNG of the look before the hat, so Redo hat can redraw it later
+  await themeRepo.saveBlob(guild.id, 'bot_avatar_base', 'image/png', base);
   snapshot.avatar = { hadOwn, themedHash: null };
-  const updated = await guild.members.editMe({ avatar: addSantaHat(base, fs.readFileSync(pack.assets.hat)), reason });
+  const updated = await guild.members.editMe({ avatar: hatOn(base, pack), reason });
   snapshot.avatar.themedHash = updated.avatar ?? null;
   done.push('avatar');
 
@@ -323,7 +329,8 @@ async function applyIcon(guild, pack, snapshot, reason) {
     const original = await download(guild.iconURL({ extension: isAnimated(guild.icon) ? 'gif' : 'png', size: 1024 }));
     await themeRepo.saveBlob(guild.id, 'icon', isAnimated(guild.icon) ? 'image/gif' : 'image/png', original);
     const base = await download(guild.iconURL({ extension: 'png', forceStatic: true, size: 512 }));
-    themed = addSantaHat(base, fs.readFileSync(pack.assets.hat));
+    await themeRepo.saveBlob(guild.id, 'icon_base', 'image/png', base);
+    themed = hatOn(base, pack);
   } else {
     themed = fs.readFileSync(pack.assets.defaultIcon);
   }
@@ -503,7 +510,7 @@ async function turnOff(guild, { actor, onProgress = () => {} }) {
     await themeRepo.saveTheme(guild.id, { theme: row.theme, status, snapshot: status === STATUS.OFF ? {} : snapshot, lastResult: { action: 'off', results } });
     themeState.set(guild.id, { theme: row.theme, status });
     if (status === STATUS.OFF) {
-      for (const key of ['icon', 'banner', 'bot_avatar']) await themeRepo.deleteBlob(guild.id, key).catch(() => {});
+      for (const key of ['icon', 'icon_base', 'banner', 'bot_avatar', 'bot_avatar_base']) await themeRepo.deleteBlob(guild.id, key).catch(() => {});
     }
     logger.info(`${pack?.label ?? row.theme} theme turned off in ${guild.id} by ${actor.tag}${leftover ? ' (some parts left to retry)' : ''}`);
     return { pack, results, complete: status === STATUS.OFF };
@@ -706,6 +713,76 @@ async function setPartEnabled(guild, part, enabled, { actor, onProgress = () => 
   }
 }
 
+// ---------------------------------------------------------------------------
+// Redo hat: redraws the santa hat on the server icon and the bot's server avatar with
+// the current hat art, from the saved look before the hat. Anything a mod replaced by
+// hand while the theme was on is left alone.
+// ---------------------------------------------------------------------------
+
+// The look before the hat as a still PNG: the base saved at turn-on, or for themes turned
+// on before bases were saved, the saved original when it is a PNG
+async function beforeHatPng(guildId, baseKey, originalKey) {
+  const base = await themeRepo.getBlob(guildId, baseKey);
+  if (base) return Buffer.from(base.data);
+  const original = await themeRepo.getBlob(guildId, originalKey);
+  if (original?.mime === 'image/png') return Buffer.from(original.data);
+  return null;
+}
+
+async function redoHat(guild, { actor }) {
+  const row = await claimAndLoad(guild.id);
+  try {
+    if (!row || row.status === STATUS.OFF) throw new ThemeError('The theme is off, so there is no hat to redo.');
+    const pack = getPack(row.theme);
+    const snapshot = row.snapshot ?? {};
+    const reason = `${pack.label} theme hat redrawn by ${actor.tag}`;
+    await guild.fetch().catch(() => {});
+    const me = await guild.members.fetchMe({ force: true }).catch(() => guild.members.me);
+    const results = [];
+
+    const icon = snapshot.icon;
+    if (!icon) {
+      results.push(result('icon', 'skipped', 'the theme did not change the icon'));
+    } else if (!icon.hadOwn) {
+      results.push(result('icon', 'skipped', 'it is the festive icon, which has no hat'));
+    } else if (guild.icon !== icon.themedHash) {
+      results.push(result('icon', 'skipped', 'changed by hand, left as it is'));
+    } else {
+      const base = await beforeHatPng(guild.id, 'icon_base', 'icon');
+      if (!base) {
+        results.push(result('icon', 'skipped', 'the original icon is animated, turn the theme off and on to redraw it'));
+      } else {
+        const updated = await guild.setIcon(hatOn(base, pack), reason);
+        icon.themedHash = updated.icon ?? null;
+        results.push(result('icon', 'done', 'new hat on the icon'));
+      }
+    }
+
+    const avatar = snapshot.avatar;
+    if (!avatar) {
+      results.push(result('botLook', 'skipped', 'the theme did not change the bot avatar'));
+    } else if (me.avatar !== avatar.themedHash) {
+      results.push(result('botLook', 'skipped', 'avatar changed by hand, left as it is'));
+    } else {
+      let base = await beforeHatPng(guild.id, 'bot_avatar_base', 'bot_avatar');
+      if (!base && !avatar.hadOwn) base = await download(me.user.displayAvatarURL({ extension: 'png', forceStatic: true, size: 512 }));
+      if (!base) {
+        results.push(result('botLook', 'skipped', 'the bot\'s original server avatar is animated'));
+      } else {
+        const updated = await guild.members.editMe({ avatar: hatOn(base, pack), reason });
+        avatar.themedHash = updated.avatar ?? null;
+        results.push(result('botLook', 'done', 'new hat on the bot avatar'));
+      }
+    }
+
+    await themeRepo.saveSnapshot(guild.id, snapshot);
+    logger.info(`Theme hat redrawn in ${guild.id} by ${actor.tag}: ${results.map(r => `${r.part}=${r.status}`).join(', ')}`);
+    return { pack, results };
+  } finally {
+    running.delete(guild.id);
+  }
+}
+
 function isRunning(guildId) {
   return running.has(guildId);
 }
@@ -721,6 +798,7 @@ module.exports = {
   turnOn,
   turnOff,
   setPartEnabled,
+  redoHat,
   renameWaitMs,
   isRunning,
 };

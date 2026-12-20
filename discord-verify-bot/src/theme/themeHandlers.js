@@ -123,6 +123,23 @@ async function runPartToggle(interaction, parts) {
   }
 }
 
+async function runRedoHat(interaction, guildId) {
+  const guild = guildOf(interaction, guildId);
+  await interaction.deferUpdate();
+  await interaction.editReply(view.buildHatWorking());
+  const actor = { id: interaction.user.id, tag: interaction.user.tag };
+  try {
+    const { results } = await service.redoHat(guild, { actor });
+    const row = await themeRepo.getTheme(guildId).catch(() => null);
+    await interaction.editReply(view.buildHatResult(guildId, results, themeState.get(guildId).status, row)).catch(() => {});
+    await postToLog(guild, [`🎅 Santa hat redrawn by ${actor.tag}`, ...results.map(r => `${r.label}: ${r.detail}`)].join('\n'));
+  } catch (err) {
+    const text = err instanceof service.ThemeError ? err.message : 'Could not redraw the hat. Nothing else changed. Check the bot logs.';
+    if (!(err instanceof service.ThemeError)) logger.error('Theme redo hat failed:', { error: err.message, stack: err.stack });
+    await interaction.editReply(view.buildError(guildId, text)).catch(() => {});
+  }
+}
+
 async function handleButton(interaction, parts) {
   const action  = parts[2];
   const guildId = action === 'part' ? parts[5] : parts[3];
@@ -143,6 +160,8 @@ async function handleButton(interaction, parts) {
     await runToggle(interaction, guildId, false);
   } else if (action === 'part') {
     await runPartToggle(interaction, parts);
+  } else if (action === 'redohat') {
+    await runRedoHat(interaction, guildId);
   }
 }
 

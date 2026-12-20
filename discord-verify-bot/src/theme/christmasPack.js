@@ -41,6 +41,10 @@ module.exports = {
 
   nicknamePrefix: '🎅 ',
 
+  // Where the hat sits on a square icon, as fractions of its side (Harshit picked
+  // "tilted right" on Dec 21 2026). The hat art itself is already turned 10° right.
+  hatPlacement: { width: 0.50, x: 0.40, y: 0.02 },
+
   // Neutral embed colors swap to these while the theme is on. Status colors
   // (approved green, rejected red, pending yellow) never change, so mods can still read them.
   embedColor: COLORS.RED,

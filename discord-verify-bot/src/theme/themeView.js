@@ -39,6 +39,7 @@ function rows(guildId, status, busy, skippedParts = [], pendingParts = {}) {
       return button(`verif:th:part:${part}:${skipped ? 'on' : 'off'}:${guildId}`, label, ButtonStyle.Secondary, busy);
     }),
   );
+  if (!isOff) partRow.addComponents(button(`verif:th:redohat:${guildId}`, '🎅 Redo hat', ButtonStyle.Secondary, busy));
   return [main, partRow];
 }
 
@@ -146,6 +147,27 @@ function buildPartResult(guildId, { pack, enabled, themeOn, result }, status, ro
   };
 }
 
+function buildHatWorking() {
+  return {
+    content: '',
+    embeds: [new EmbedBuilder().setColor(COLOR.GREY).setTitle('⏳ Redrawing the santa hat…').setDescription('This takes a few seconds.')],
+    components: [],
+  };
+}
+
+function buildHatResult(guildId, results, status, row) {
+  const lines = results.map(r => `${STATUS_ICON[r.status] ?? '•'} ${r.label}: ${r.detail}`);
+  const anyDone = results.some(r => r.status === 'done');
+  return {
+    content: '',
+    embeds: [new EmbedBuilder()
+      .setColor(anyDone ? COLOR.GREEN : COLOR.GREY)
+      .setTitle(anyDone ? '🎅 Hat redrawn' : '🎅 Nothing to redraw')
+      .setDescription(`${lines.join('\n')}${anyDone ? '\n\nDiscord can take a minute to show the new image everywhere.' : ''}`)],
+    components: rows(guildId, status, false, row?.skipped_parts ?? [], pendingFor(row)),
+  };
+}
+
 function buildPartLogText(actorTag, { enabled, themeOn, result }) {
   return `${result.label}: ${enabled ? 'switched back on' : 'switched off'} by ${actorTag}${themeOn ? ` (${result.detail})` : ''}`.slice(0, 1900);
 }
@@ -165,4 +187,4 @@ function buildError(guildId, text) {
   };
 }
 
-module.exports = { buildCard, buildWorking, buildResult, buildLogText, buildError, buildPartWorking, buildPartResult, buildPartLogText };
+module.exports = { buildCard, buildWorking, buildResult, buildLogText, buildError, buildPartWorking, buildPartResult, buildPartLogText, buildHatWorking, buildHatResult };

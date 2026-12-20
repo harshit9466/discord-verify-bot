@@ -17,6 +17,8 @@ Mod panel → **🎄 Christmas Theme** opens a card that shows what turning the 
 
 Status colors on mod cards (approved, rejected, pending) never change.
 
+While the theme is on, the card also has **🎨 Undo role colors** (puts roles back now and skips them on later turn-ons, until **Bring role colors back**) and **🎅 Redo hat** (redraws the hat on the icon and bot avatar with the current hat art, from the saved look before the hat).
+
 ## Safety rules
 
 - Every original value is written to `guild_themes.snapshot` (images to `guild_theme_blobs`) **before** it is changed, and saved as the run goes. If the bot restarts mid-run, the theme shows as ON and Turn off undoes whatever was recorded.

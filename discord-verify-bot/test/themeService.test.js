@@ -269,3 +269,28 @@ test('undo on a server without gradient colors restores the main color of a grad
   assert.equal(guild.roles.cache.get('member').colors.primaryColor, 0x00AA00);
   assert.equal(db.themes.get('g1').snapshot.roles.length, 0, 'nothing left to retry');
 });
+
+test('redoHat redraws the hat on the icon and bot avatar, and leaves a hand-changed icon alone', { timeout: 60_000 }, async () => {
+  db.themes.clear();
+  db.blobs.clear();
+  themeState.set('g1', { status: 'OFF' });
+  const guild = makeGuild();
+  await service.turnOn(guild, { actor });
+  const themedIcon = guild.icon;
+  const themedAvatar = guild.members.me.avatar;
+
+  const first = await service.redoHat(guild, { actor });
+  assert.deepEqual(first.results.map(r => r.status), ['done', 'done']);
+  assert.notEqual(guild.icon, themedIcon);
+  assert.notEqual(guild.members.me.avatar, themedAvatar);
+  assert.equal(db.themes.get('g1').snapshot.icon.themedHash, guild.icon, 'turn-off still recognises the new icon');
+
+  guild.icon = 'set-by-a-mod';
+  const second = await service.redoHat(guild, { actor });
+  assert.equal(second.results[0].status, 'skipped');
+  assert.equal(guild.icon, 'set-by-a-mod');
+
+  await service.turnOff(guild, { actor });
+  assert.equal(db.blobs.size, 0, 'hat bases cleaned up too');
+  await assert.rejects(service.redoHat(guild, { actor }), service.ThemeError);
+});
