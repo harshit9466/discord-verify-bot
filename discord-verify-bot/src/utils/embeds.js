@@ -11,6 +11,8 @@
 const { EmbedBuilder } = require('discord.js');
 const { getPreset } = require('./rejectionPresets');
 const { getReminderStopDays, areReminderButtonsEnabled } = require('./reminderWindow');
+const themeState  = require('../theme/themeState');
+const THEME_PACKS = require('../theme/packs');
 
 // ---- Color constants (hex codes) ----
 const COLORS = {
@@ -23,6 +25,23 @@ const COLORS = {
   ORANGE:   0xE67E22, // Resubmission after a rejection
   DARK_RED: 0x992D22, // Repeat rejections
 };
+
+// While a seasonal theme is on, neutral embeds take the theme color and a festive footer.
+// Only applied to embeds whose color carries no meaning (welcome, verify panel, public
+// intro, mod panel); approved/rejected/pending colors never change.
+function withFestiveLook(embed, guildId) {
+  if (!guildId || !themeState.isFestive(guildId)) return embed;
+  const pack = THEME_PACKS[themeState.get(guildId).theme];
+  if (!pack) return embed;
+  const footer = embed.data.footer;
+  embed
+    .setColor(pack.embedColor)
+    .setFooter({
+      text: footer?.text ? pack.embedFooterPrefix + footer.text : pack.embedFooterPrefix.replace(/ • $/, ''),
+      iconURL: footer?.icon_url,
+    });
+  return embed;
+}
 
 // Discord rejects a message once the text of all its embeds exceeds 6000 characters combined
 const EMBED_TEXT_BUDGET = 5800;
@@ -178,7 +197,7 @@ function buildWelcomeEmbed(config) {
   const title = (config.messages.welcomeTitle || 'Welcome! 👋')
     .replace('{serverName}', config.guildName);
 
-  return new EmbedBuilder()
+  const embed = new EmbedBuilder()
     .setColor(COLORS.BLURPLE)
     .setTitle(title)
     .setDescription(config.messages.welcomeDescription || 'Complete verification to access the server.')
@@ -188,6 +207,7 @@ function buildWelcomeEmbed(config) {
     )
     .setFooter({ text: `${config.guildName} Verification System` })
     .setTimestamp();
+  return withFestiveLook(embed, config.guildId);
 }
 
 /**
@@ -565,7 +585,7 @@ function buildPublicIntroEmbed(member, state, config) {
     .setFooter({ text: `Discord: ${member.user.tag}` })
     .setTimestamp();
 
-  return embed;
+  return withFestiveLook(embed, config?.guildId ?? member.guild?.id);
 }
 
 /**
@@ -576,7 +596,7 @@ function buildVerifyPanelEmbed(config) {
   const title = (config.messages.welcomeTitle || 'Welcome! 👋 Let\'s Get You Verified')
     .replace('{serverName}', config.guildName);
 
-  return new EmbedBuilder()
+  const embed = new EmbedBuilder()
     .setColor(COLORS.BLURPLE)
     .setTitle(title)
     .setDescription(config.messages.welcomeDescription || 'Click the button below to start verification and unlock the server.')
@@ -586,6 +606,7 @@ function buildVerifyPanelEmbed(config) {
       { name: '🔄 Already started?', value: 'Click the button — it will continue or show your status.', inline: false },
     )
     .setFooter({ text: `${config.guildName} • Verification System` });
+  return withFestiveLook(embed, config.guildId);
 }
 
 /**
@@ -766,10 +787,10 @@ function buildRejectionHistoryEmbed(userId, rejections) {
 /**
  * Mod panel embed — #mod-panel mein pinned rehta hai, stats + subscriber count dikhata hai
  */
-function buildModPanelEmbed(stats, subscriberCount, days = 7) {
+function buildModPanelEmbed(stats, subscriberCount, days = 7, guildId = null) {
   const avgTime    = stats.avgVerifyHours > 0 ? `${stats.avgVerifyHours}h` : 'N/A';
   const rangeLabel = days === 0 ? 'All Time' : `Last ${days} Days`;
-  return new EmbedBuilder()
+  const embed = new EmbedBuilder()
     .setColor(COLORS.BLURPLE)
     .setTitle('🤖 VerifyBot — Mod Panel')
     .setDescription(`📅 Showing: **${rangeLabel}**`)
@@ -794,6 +815,7 @@ function buildModPanelEmbed(stats, subscriberCount, days = 7) {
     )
     .setFooter({ text: 'Last refreshed' })
     .setTimestamp();
+  return withFestiveLook(embed, guildId);
 }
 
 /**

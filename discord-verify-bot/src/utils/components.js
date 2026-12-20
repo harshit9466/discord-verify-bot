@@ -28,6 +28,7 @@ const {
 } = require('discord.js');
 const { REJECTION_PRESETS } = require('./rejectionPresets');
 const { getReminderStopDays, areReminderButtonsEnabled, SNOOZE_PRESET_DAYS, MAX_SNOOZE_DAYS } = require('./reminderWindow');
+const themeState = require('../theme/themeState');
 
 // ============================================================
 // BUTTONS
@@ -515,7 +516,17 @@ function buildModPanelComponents(guildId) {
       ),
   );
 
-  return [row1, row2, row3];
+  // Own row so the theme button never moves the buttons mods already know
+  const theme = themeState.get(guildId);
+  const themeOn = theme.status !== themeState.STATUS.OFF;
+  const row4 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`verif:panel:theme:${guildId}`)
+      .setLabel(themeOn ? '🎄 Christmas Theme: ON' : '🎄 Christmas Theme')
+      .setStyle(themeOn ? ButtonStyle.Success : ButtonStyle.Secondary),
+  );
+
+  return [row1, row2, row3, row4];
 }
 
 /**

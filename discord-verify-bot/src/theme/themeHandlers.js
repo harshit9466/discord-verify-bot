@@ -1,0 +1,122 @@
+// ============================================================
+// THEME HANDLERS — mod panel 🎄 Theme button and the theme card's buttons
+//
+// Changing the server icon, banner and every channel name is a Manage Server level
+// action, so this needs Manage Server or Administrator, not just the mod panel's
+// Manage Roles. Otherwise a mod could change things through the bot that Discord
+// wouldn't let them change themselves.
+// ============================================================
+
+const { MessageFlags, PermissionFlagsBits } = require('discord.js');
+const logger = require('../utils/logger');
+const { getGuildConfig } = require('../config/configManager');
+const themeRepo  = require('../db/themeRepository');
+const themeState = require('./themeState');
+const service    = require('./themeService');
+const view       = require('./themeView');
+
+const EPHEMERAL = MessageFlags.Ephemeral;
+const DEFAULT_THEME = 'christmas';
+// Editing the ephemeral card faster than this gains nothing and spends rate limit
+const PROGRESS_EDIT_MS = 2500;
+
+function canManageTheme(interaction) {
+  return Boolean(
+    interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild) ||
+    interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)
+  );
+}
+
+function guildOf(interaction, guildId) {
+  return interaction.guild ?? interaction.client.guilds.cache.get(guildId);
+}
+
+async function buildCardFor(guild) {
+  const row = await themeRepo.getTheme(guild.id);
+  const status = themeState.get(guild.id).status;
+  const pack = service.getPack(row?.theme ?? DEFAULT_THEME);
+  const busy = service.isRunning(guild.id);
+  const previewParts = status === themeState.STATUS.OFF && !busy ? await service.preview(guild, pack.key) : [];
+  const renameWaitMin = row?.snapshot ? Math.ceil(service.renameWaitMs(row.snapshot) / 60_000) : 0;
+  return view.buildCard({ guildId: guild.id, pack, row, status, previewParts, busy, renameWaitMin });
+}
+
+// Mod panel button: opens the card for the mod who pressed it
+async function panel_openTheme(interaction, guildId) {
+  if (!canManageTheme(interaction)) {
+    return interaction.reply({ content: 'The theme changes the server icon, banner and channel names, so it needs **Manage Server**.', flags: EPHEMERAL });
+  }
+  await interaction.deferReply({ flags: EPHEMERAL });
+  try {
+    await interaction.editReply(await buildCardFor(guildOf(interaction, guildId)));
+  } catch (err) {
+    logger.error('Theme card failed:', { error: err.message, stack: err.stack });
+    await interaction.editReply(view.buildError(guildId, 'Could not load the theme status. Press 🔄 Refresh, and if it keeps happening, check the bot logs.')).catch(() => {});
+  }
+}
+
+async function postToLog(guild, text) {
+  const config = getGuildConfig(guild.id);
+  const channel = guild.channels.cache.get(config?.channels?.logChannelId);
+  if (channel) await channel.send({ content: text, allowedMentions: { parse: [] } }).catch(() => {});
+}
+
+function progressReporter(interaction, pack, turningOn) {
+  let last = 0;
+  return step => {
+    const now = Date.now();
+    if (now - last < PROGRESS_EDIT_MS) return;
+    last = now;
+    interaction.editReply(view.buildWorking(pack, turningOn, step)).catch(() => {});
+  };
+}
+
+async function runToggle(interaction, guildId, turningOn) {
+  const guild = guildOf(interaction, guildId);
+  await interaction.deferUpdate();
+  const row = await themeRepo.getTheme(guildId);
+  const pack = service.getPack(turningOn ? DEFAULT_THEME : row?.theme ?? DEFAULT_THEME);
+  await interaction.editReply(view.buildWorking(pack, turningOn));
+
+  const actor = { id: interaction.user.id, tag: interaction.user.tag };
+  const onProgress = progressReporter(interaction, pack, turningOn);
+  try {
+    const outcome = turningOn
+      ? await service.turnOn(guild, { actor, packKey: pack.key, onProgress })
+      : await service.turnOff(guild, { actor, onProgress });
+    const complete = outcome.complete ?? true;
+    // The interaction token lasts 15 minutes; a very slow turn-off can outlive it,
+    // which is why the result also goes to the log channel.
+    await interaction.editReply(view.buildResult(guildId, pack, turningOn, outcome.results, complete)).catch(() => {});
+    await postToLog(guild, view.buildLogText(pack, turningOn, actor.tag, outcome.results, complete));
+  } catch (err) {
+    const text = err instanceof service.ThemeError
+      ? err.message
+      : 'Something went wrong partway. Whatever changed so far is saved, so turning the theme off will still put it back. Check the bot logs.';
+    if (!(err instanceof service.ThemeError)) logger.error('Theme toggle failed:', { error: err.message, stack: err.stack });
+    await interaction.editReply(view.buildError(guildId, text)).catch(() => {});
+  }
+}
+
+async function handleButton(interaction, parts) {
+  const action  = parts[2];
+  const guildId = parts[3];
+  if (!canManageTheme(interaction)) {
+    return interaction.reply({ content: 'The theme needs **Manage Server**.', flags: EPHEMERAL });
+  }
+  if (action === 'view') {
+    await interaction.deferUpdate();
+    try {
+      await interaction.editReply(await buildCardFor(guildOf(interaction, guildId)));
+    } catch (err) {
+      logger.error('Theme card refresh failed:', { error: err.message, stack: err.stack });
+      await interaction.editReply(view.buildError(guildId, 'Could not load the theme status. Try again in a moment.')).catch(() => {});
+    }
+  } else if (action === 'on') {
+    await runToggle(interaction, guildId, true);
+  } else if (action === 'off') {
+    await runToggle(interaction, guildId, false);
+  }
+}
+
+module.exports = { panel_openTheme, handleButton, canManageTheme };
