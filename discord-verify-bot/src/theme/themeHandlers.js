@@ -87,8 +87,8 @@ async function runToggle(interaction, guildId, turningOn) {
     const complete = outcome.complete ?? true;
     // The interaction token lasts 15 minutes; a very slow turn-off can outlive it,
     // which is why the result also goes to the log channel.
-    const skippedParts = (await themeRepo.getTheme(guildId).catch(() => null))?.skipped_parts ?? [];
-    await interaction.editReply(view.buildResult(guildId, pack, turningOn, outcome.results, complete, skippedParts)).catch(() => {});
+    const rowAfter = await themeRepo.getTheme(guildId).catch(() => null);
+    await interaction.editReply(view.buildResult(guildId, pack, turningOn, outcome.results, complete, rowAfter?.skipped_parts ?? [], rowAfter?.hat_style)).catch(() => {});
     await postToLog(guild, view.buildLogText(pack, turningOn, actor.tag, outcome.results, complete));
   } catch (err) {
     const text = err instanceof service.ThemeError
@@ -123,6 +123,28 @@ async function runPartToggle(interaction, parts) {
   }
 }
 
+// verif:th:hat:{guildId} select menu
+async function runHatStyle(interaction, guildId) {
+  const guild = guildOf(interaction, guildId);
+  const styleKey = interaction.values?.[0];
+  const pack = service.getPack(DEFAULT_THEME);
+  const style = pack.hatStyles[styleKey];
+  if (!style) return interaction.reply({ content: 'Unknown hat style.', flags: EPHEMERAL });
+  await interaction.deferUpdate();
+  await interaction.editReply(view.buildHatWorking(style));
+  const actor = { id: interaction.user.id, tag: interaction.user.tag };
+  try {
+    const outcome = await service.setHatStyle(guild, styleKey, { actor });
+    const row = await themeRepo.getTheme(guildId).catch(() => null);
+    await interaction.editReply(view.buildHatResult(guildId, outcome, themeState.get(guildId).status, row)).catch(() => {});
+    await postToLog(guild, [`🎅 Santa hat set to ${style.label.toLowerCase()} by ${actor.tag}`, ...outcome.results.map(r => `${r.label}: ${r.detail}`)].join('\n'));
+  } catch (err) {
+    const text = err instanceof service.ThemeError ? err.message : 'Could not redraw the hat. Nothing else changed. Check the bot logs.';
+    if (!(err instanceof service.ThemeError)) logger.error('Theme redo hat failed:', { error: err.message, stack: err.stack });
+    await interaction.editReply(view.buildError(guildId, text)).catch(() => {});
+  }
+}
+
 async function handleButton(interaction, parts) {
   const action  = parts[2];
   const guildId = action === 'part' ? parts[5] : parts[3];
@@ -146,4 +168,12 @@ async function handleButton(interaction, parts) {
   }
 }
 
-module.exports = { panel_openTheme, handleButton, canManageTheme };
+async function handleSelect(interaction, parts) {
+  const guildId = parts[3];
+  if (!canManageTheme(interaction)) {
+    return interaction.reply({ content: 'The theme needs **Manage Server**.', flags: EPHEMERAL });
+  }
+  if (parts[2] === 'hat') await runHatStyle(interaction, guildId);
+}
+
+module.exports = { panel_openTheme, handleButton, handleSelect, canManageTheme };

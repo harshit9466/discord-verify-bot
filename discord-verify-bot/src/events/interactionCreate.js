@@ -93,6 +93,7 @@ async function handleSelectMenu(interaction, parts) {
   else if (parts[1] === 'mod' && parts[2] === 'histview') await mod_historyView(interaction, parts);
   else if (parts[1] === 'rl')            await reviewLog.handleSelect(interaction, parts);
   else if (parts[1] === 'rc')            await roleCheck.handleSelect(interaction, parts);
+  else if (parts[1] === 'th')            await theme.handleSelect(interaction, parts);
 }
 
 async function handleRoleSelectMenu(interaction, parts) {

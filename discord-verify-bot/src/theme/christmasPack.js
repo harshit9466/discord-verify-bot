@@ -41,6 +41,15 @@ module.exports = {
 
   nicknamePrefix: '🎅 ',
 
+  // Hat styles a mod can pick on the theme card. Each hat image is already turned to its
+  // angle; placement is where it sits on a square icon, as fractions of its side.
+  hatStyles: {
+    left:     { label: 'Tilted left',  file: path.join(ASSET_DIR, 'santa-hat-left.png'),     placement: { width: 0.56, x: 0.05, y: 0.0 } },
+    straight: { label: 'Straight',     file: path.join(ASSET_DIR, 'santa-hat-straight.png'), placement: { width: 0.58, x: 0.21, y: -0.02 } },
+    right:    { label: 'Tilted right', file: path.join(ASSET_DIR, 'santa-hat-right.png'),    placement: { width: 0.50, x: 0.40, y: 0.02 } },
+  },
+  defaultHatStyle: 'right',
+
   // Neutral embed colors swap to these while the theme is on. Status colors
   // (approved green, rejected red, pending yellow) never change, so mods can still read them.
   embedColor: COLORS.RED,
@@ -48,7 +57,6 @@ module.exports = {
 
   assets: {
     dir:           ASSET_DIR,
-    hat:           path.join(ASSET_DIR, 'santa-hat.png'),
     defaultIcon:   path.join(ASSET_DIR, 'default-icon.png'),
     defaultBanner: path.join(ASSET_DIR, 'default-banner.png'),
     sound:         path.join(ASSET_DIR, 'jingle-bells.ogg'),

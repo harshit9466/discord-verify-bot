@@ -16,18 +16,24 @@ function pixel(img, x, y) {
   return Array.from(img.data.slice(i, i + 4));
 }
 
-test('addSantaHat_shouldReturn512SquarePngWithHatTopLeftAndIconElsewhere', () => {
-  const out = PNG.sync.read(addSantaHat(solid(128, 128, [40, 80, 200, 255]), fs.readFileSync(pack.assets.hat)));
-  assert.equal(out.width, ICON_SIZE);
-  assert.equal(out.height, ICON_SIZE);
-  // Bottom-right is untouched icon color
-  assert.deepEqual(pixel(out, 480, 480), [40, 80, 200, 255]);
-  // Somewhere in the hat's area the color differs from the icon
-  let changed = 0;
-  for (let y = 0; y < ICON_SIZE / 2; y += 8) {
-    for (let x = 0; x < ICON_SIZE / 2; x += 8) if (pixel(out, x, y)[0] !== 40) changed++;
-  }
-  assert.ok(changed > 50, `expected hat pixels, got ${changed}`);
+for (const [key, style] of Object.entries(pack.hatStyles)) {
+  test(`addSantaHat_withStyle_${key}_shouldPutHatInTopHalfOnly`, () => {
+    const out = PNG.sync.read(addSantaHat(solid(128, 128, [40, 80, 200, 255]), fs.readFileSync(style.file), style.placement));
+    assert.equal(out.width, ICON_SIZE);
+    assert.equal(out.height, ICON_SIZE);
+    // The bottom stays the icon
+    assert.deepEqual(pixel(out, 480, 480), [40, 80, 200, 255]);
+    assert.deepEqual(pixel(out, 30, 480), [40, 80, 200, 255]);
+    let changed = 0;
+    for (let y = 0; y < ICON_SIZE / 2; y += 8) {
+      for (let x = 0; x < ICON_SIZE; x += 8) if (pixel(out, x, y)[0] !== 40) changed++;
+    }
+    assert.ok(changed > 100, `expected hat pixels, got ${changed}`);
+  });
+}
+
+test('hatStyles_defaultShouldBeOneOfTheStyles', () => {
+  assert.ok(pack.hatStyles[pack.defaultHatStyle]);
 });
 
 test('addSnowfall_shouldKeepSizeAndOnlyLighten', () => {
@@ -64,5 +70,6 @@ test('themeAssets_shouldExistAndFitDiscordLimits', () => {
     assert.ok(stat.size < 256 * 1024, `${file} is over Discord's 256 KB emoji limit`);
   }
   assert.ok(fs.statSync(pack.assets.sound).size < 512 * 1024, 'sound is over the 512 KB soundboard limit');
-  for (const f of [pack.assets.hat, pack.assets.defaultIcon, pack.assets.defaultBanner]) assert.ok(fs.existsSync(f));
+  const files = [...Object.values(pack.hatStyles).map(s => s.file), pack.assets.defaultIcon, pack.assets.defaultBanner];
+  for (const f of files) assert.ok(fs.existsSync(f), f);
 });

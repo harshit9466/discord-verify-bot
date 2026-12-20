@@ -9,9 +9,10 @@ const { PNG } = require('pngjs');
 
 const ICON_SIZE = 512;
 
-// Hat placement on a square icon, as fractions of its side. Discord shows server icons and
-// avatars as circles, so the hat sits inside the circle's upper-left arc, not in the corner.
-const HAT = { width: 0.56, x: 0.04, y: 0.01 };
+// Default hat placement on a square icon, as fractions of its side. Discord shows server
+// icons and avatars as circles, so the hat sits inside the circle, not in a corner.
+// A pack can pass its own placement to match its hat art.
+const DEFAULT_HAT = { width: 0.56, x: 0.04, y: 0.01 };
 
 function decode(buffer) {
   return PNG.sync.read(buffer);
@@ -116,12 +117,12 @@ function drawFlake(img, cx, cy, radius, opacity) {
 /**
  * The icon (any PNG) as a 512×512 PNG wearing the santa hat.
  */
-function addSantaHat(iconPng, hatPng) {
+function addSantaHat(iconPng, hatPng, placement = DEFAULT_HAT) {
   const icon = resize(decode(iconPng), ICON_SIZE, ICON_SIZE);
   const hatSrc = decode(hatPng);
-  const hatWidth = Math.round(ICON_SIZE * HAT.width);
+  const hatWidth = Math.round(ICON_SIZE * placement.width);
   const hat = resize(hatSrc, hatWidth, Math.round(hatSrc.height * hatWidth / hatSrc.width));
-  drawOver(icon, hat, Math.round(ICON_SIZE * HAT.x), Math.round(ICON_SIZE * HAT.y));
+  drawOver(icon, hat, Math.round(ICON_SIZE * placement.x), Math.round(ICON_SIZE * placement.y));
   return encode(icon);
 }
 

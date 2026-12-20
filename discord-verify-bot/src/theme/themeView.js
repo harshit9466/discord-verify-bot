@@ -3,7 +3,7 @@
 // customId prefix: verif:th:{action}:{guildId}
 // ============================================================
 
-const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, StringSelectMenuOptionBuilder } = require('discord.js');
 const { STATUS } = require('./themeState');
 
 const COLOR = { RED: 0xC0392B, GREEN: 0x1E8449, GREY: 0x5865F2, FAIL: 0xED4245 };
@@ -19,7 +19,26 @@ const PART_BUTTONS = {
 };
 
 // pendingParts: switched-off parts with roles still waiting to be put back after a failure
-function rows(guildId, status, busy, skippedParts = [], pendingParts = {}) {
+// Shows the saved pick as selected. Before any pick there is no selection, so choosing
+// the default style still fires and redraws (Discord sends nothing for re-picking it).
+function hatRow(guildId, pack, currentStyle, busy) {
+  const current = pack.hatStyles[currentStyle] ? currentStyle : null;
+  return new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder()
+      .setCustomId(`verif:th:hat:${guildId}`)
+      .setPlaceholder(`🎅 Santa hat style (default: ${pack.hatStyles[pack.defaultHatStyle].label.toLowerCase()})`)
+      .setDisabled(busy)
+      .addOptions(Object.entries(pack.hatStyles).map(([key, style]) =>
+        new StringSelectMenuOptionBuilder()
+          .setValue(key)
+          .setLabel(`Hat: ${style.label}`)
+          .setEmoji('🎅')
+          .setDefault(key === current),
+      )),
+  );
+}
+
+function rows(guildId, status, busy, skippedParts = [], pendingParts = {}, hat = null) {
   const isOff = status === STATUS.OFF;
   const main = new ActionRowBuilder().addComponents(
     isOff
@@ -39,7 +58,9 @@ function rows(guildId, status, busy, skippedParts = [], pendingParts = {}) {
       return button(`verif:th:part:${part}:${skipped ? 'on' : 'off'}:${guildId}`, label, ButtonStyle.Secondary, busy);
     }),
   );
-  return [main, partRow];
+  const out = [main, partRow];
+  if (hat) out.push(hatRow(guildId, hat.pack, hat.style, busy));
+  return out;
 }
 
 function lastChangeLine(row) {
@@ -93,7 +114,7 @@ function buildCard({ guildId, pack, row, status, previewParts, busy, renameWaitM
   if (status === STATUS.OFF && lastChangeLine(row)) lines.push(`\n${lastChangeLine(row)}`);
   embed.setDescription(lines.join('\n').slice(0, 4000));
   embed.setFooter({ text: 'Only members with Manage Server can turn the theme on or off.' });
-  return { content: '', embeds: [embed], components: rows(guildId, status, busy, skippedParts, pendingFor(row)) };
+  return { content: '', embeds: [embed], components: rows(guildId, status, busy, skippedParts, pendingFor(row), { pack, style: row?.hat_style }) };
 }
 
 function buildWorking(pack, turningOn, step) {
@@ -107,7 +128,7 @@ function buildWorking(pack, turningOn, step) {
   };
 }
 
-function buildResult(guildId, pack, turningOn, results, complete = true, skippedParts = []) {
+function buildResult(guildId, pack, turningOn, results, complete = true, skippedParts = [], hatStyle = null) {
   const title = turningOn
     ? `${pack.emoji} ${pack.label} theme is on`
     : complete ? `↩️ ${pack.label} theme is off` : `⚠️ ${pack.label} theme is partly off`;
@@ -119,7 +140,7 @@ function buildResult(guildId, pack, turningOn, results, complete = true, skipped
       .setColor(turningOn ? COLOR.RED : complete ? COLOR.GREEN : COLOR.FAIL)
       .setTitle(title)
       .setDescription(lines.join('\n').slice(0, 4000) || 'Nothing to change.')],
-    components: rows(guildId, turningOn || !complete ? STATUS.ON : STATUS.OFF, false, skippedParts),
+    components: rows(guildId, turningOn || !complete ? STATUS.ON : STATUS.OFF, false, skippedParts, {}, { pack, style: hatStyle }),
   };
 }
 
@@ -142,7 +163,30 @@ function buildPartResult(guildId, { pack, enabled, themeOn, result }, status, ro
   return {
     content: '',
     embeds: [new EmbedBuilder().setColor(result.status === 'failed' ? COLOR.FAIL : COLOR.GREEN).setTitle(title).setDescription(lines.join('\n'))],
-    components: rows(guildId, status, false, skippedParts, pendingFor(row)),
+    components: rows(guildId, status, false, skippedParts, pendingFor(row), { pack, style: row?.hat_style }),
+  };
+}
+
+function buildHatWorking(style) {
+  return {
+    content: '',
+    embeds: [new EmbedBuilder().setColor(COLOR.GREY).setTitle(`⏳ Changing the santa hat to ${style.label.toLowerCase()}…`).setDescription('This takes a few seconds.')],
+    components: [],
+  };
+}
+
+function buildHatResult(guildId, { pack, style, themeOn, results }, status, row) {
+  const lines = results.map(r => `${STATUS_ICON[r.status] ?? '•'} ${r.label}: ${r.detail}`);
+  const anyDone = results.some(r => r.status === 'done');
+  const title = !themeOn
+    ? `🎅 Hat set to ${style.label.toLowerCase()} for next time`
+    : anyDone ? `🎅 Hat changed to ${style.label.toLowerCase()}` : '🎅 Hat style saved, nothing to redraw';
+  let description = themeOn ? lines.join('\n') : 'The theme is off, so nothing changed now. This hat is used the next time it is turned on.';
+  if (anyDone) description += '\n\nDiscord can take a minute to show the new image everywhere.';
+  return {
+    content: '',
+    embeds: [new EmbedBuilder().setColor(anyDone || !themeOn ? COLOR.GREEN : COLOR.GREY).setTitle(title).setDescription(description)],
+    components: rows(guildId, status, false, row?.skipped_parts ?? [], pendingFor(row), { pack, style: row?.hat_style }),
   };
 }
 
@@ -165,4 +209,4 @@ function buildError(guildId, text) {
   };
 }
 
-module.exports = { buildCard, buildWorking, buildResult, buildLogText, buildError, buildPartWorking, buildPartResult, buildPartLogText };
+module.exports = { buildCard, buildWorking, buildResult, buildLogText, buildError, buildPartWorking, buildPartResult, buildPartLogText, buildHatWorking, buildHatResult };
