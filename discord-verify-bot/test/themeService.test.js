@@ -23,6 +23,10 @@ stubModule('db/themeRepository', {
   },
   async saveSnapshot(g, snapshot) { db.themes.get(g).snapshot = structuredClone(snapshot); },
   async setStatus(g, status) { db.themes.get(g).status = status; },
+  async setSkippedParts(g, parts, { theme }) {
+    const prev = db.themes.get(g) ?? { theme, status: 'OFF', snapshot: {} };
+    db.themes.set(g, { ...prev, skipped_parts: [...parts] });
+  },
   async saveBlob(g, key, mime, data) { db.blobs.set(`${g}:${key}`, { mime, data }); },
   async getBlob(g, key) { return db.blobs.get(`${g}:${key}`) ?? null; },
   async deleteBlob(g, key) { db.blobs.delete(`${g}:${key}`); },
@@ -204,4 +208,40 @@ test('loadAll marks an interrupted run as ON so it can be turned off', async () 
   await service.loadAll();
   assert.equal(themeState.get('g2').status, 'ON');
   assert.equal(db.themes.get('g2').status, 'ON');
+});
+
+test('undoing role colors alone puts roles back, keeps the rest themed, and later turn-ons skip roles', { timeout: 60_000 }, async () => {
+  db.themes.clear();
+  themeState.set('g1', { status: 'OFF' });
+  const guild = makeGuild();
+  const originalRoles = Object.fromEntries(guild.roles.cache.map(r => [r.id, { colors: { ...r.colors }, unicodeEmoji: r.unicodeEmoji }]));
+  await service.turnOn(guild, { actor });
+
+  const undo = await service.setPartEnabled(guild, 'roles', false, { actor });
+  assert.equal(undo.themeOn, true);
+  assert.equal(undo.result.status, 'done', undo.result.detail);
+  for (const r of guild.roles.cache.values()) {
+    assert.deepEqual({ colors: { ...r.colors }, unicodeEmoji: r.unicodeEmoji }, originalRoles[r.id], `role ${r.id}`);
+  }
+  assert.equal(guild.channels.cache.get('gen').name, '❄・general', 'rest of the theme stays on');
+  assert.equal(themeState.get('g1').status, 'ON');
+  assert.deepEqual(db.themes.get('g1').skipped_parts, ['roles']);
+
+  await service.turnOff(guild, { actor });
+  assert.equal(guild.channels.cache.get('gen').name, 'general');
+
+  const again = await service.turnOn(guild, { actor });
+  assert.equal(again.results.find(r => r.part === 'roles').status, 'skipped');
+  assert.equal(guild.roles.cache.get('admin').colors.primaryColor, 0xAA0000, 'roles stay untouched on the next turn-on');
+
+  await service.setPartEnabled(guild, 'roles', true, { actor });
+  assert.equal(guild.roles.cache.get('admin').colors.primaryColor, 0xC0392B, 'bringing it back recolors');
+  assert.deepEqual(db.themes.get('g1').skipped_parts, []);
+
+  await service.turnOff(guild, { actor });
+  assert.equal(guild.roles.cache.get('admin').colors.primaryColor, 0xAA0000);
+});
+
+test('setPartEnabled refuses parts that cannot be switched on their own', async () => {
+  await assert.rejects(service.setPartEnabled(makeGuild(), 'icon', false, { actor }), service.ThemeError);
 });
