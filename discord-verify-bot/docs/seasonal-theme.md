@@ -17,7 +17,9 @@ Mod panel → **🎄 Christmas Theme** opens a card that shows what turning the 
 
 Status colors on mod cards (approved, rejected, pending) never change.
 
-While the theme is on, the card also has **🎨 Undo role colors** (puts roles back now and skips them on later turn-ons, until **Bring role colors back**) and a **🎅 Hat** dropdown (tilted left, straight, tilted right; tilted right is the default). Picking a style while the theme is on redraws the hat on the icon and bot avatar right away, from the saved look before the hat; with the theme off it is saved for next time.
+While the theme is on, the card also has **🎨 Undo role colors** (puts roles back now and skips them on later turn-ons, until **Bring role colors back**) and a **🎅 Hat** dropdown (tilted left, straight, tilted right; tilted right is the default). Picking a style while the theme is on redraws the hat on the icon and bot avatar right away, from the saved look before the hat; with the theme off it is saved for next time. **🎅 Adjust hat** opens a live preview of the server icon with arrow, bigger/smaller and start-over buttons; nothing changes on the server until **Apply to server icon**. The position is saved per server (`guild_themes.hat_placement`) and used for the icon on later turn-ons; picking a style from the dropdown goes back to that style's own position.
+
+If a hat change is cut off after the icon changed (for example Discord's avatar rate limit on the next step), the icon's new hash is saved first. For older runs, the bot checks the audit log (needs **View Audit Log**) to recognise an icon it set itself.
 
 ## Safety rules
 

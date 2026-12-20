@@ -141,7 +141,41 @@ function planRoleRestore(change, current, features = { enhancedColors: true }) {
   return { edit: Object.keys(edit).length ? edit : null, keptByHand, flattened };
 }
 
+// ---- Hat placement (fractions of the icon's side) ----
+const HAT_LIMITS = { width: [0.2, 1.0], x: [-0.3, 0.9], y: [-0.3, 0.8] };
+const HAT_STEP = { move: 0.03, size: 0.04 };
+
+function clampPlacement(p) {
+  const clamp = (v, [lo, hi]) => Math.round(Math.min(Math.max(Number(v) || 0, lo), hi) * 1000) / 1000;
+  return { width: clamp(p.width, HAT_LIMITS.width), x: clamp(p.x, HAT_LIMITS.x), y: clamp(p.y, HAT_LIMITS.y) };
+}
+
+/**
+ * One adjuster step. Resizing keeps the hat's centre where it is, so a mod can size it
+ * without re-aiming it. op: left | right | up | down | bigger | smaller
+ */
+function moveHat(placement, op) {
+  const p = { ...placement };
+  const { move, size } = HAT_STEP;
+  if (op === 'left') p.x -= move;
+  else if (op === 'right') p.x += move;
+  else if (op === 'up') p.y -= move;
+  else if (op === 'down') p.y += move;
+  else if (op === 'bigger' || op === 'smaller') {
+    const d = op === 'bigger' ? size : -size;
+    const next = clampPlacement({ ...p, width: p.width + d }).width;
+    const grew = next - p.width;
+    p.x -= grew / 2;
+    p.y -= grew / 2 * 0.75; // the hat is about 3:4 tall to wide
+    p.width = next;
+  }
+  return clampPlacement(p);
+}
+
 module.exports = {
+  HAT_LIMITS,
+  clampPlacement,
+  moveHat,
   CHANNEL_NAME_MAX,
   NICKNAME_MAX,
   EMOJI_SLOTS,
