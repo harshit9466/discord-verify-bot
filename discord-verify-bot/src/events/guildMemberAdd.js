@@ -5,7 +5,12 @@ const { buildWelcomeEmbed, buildAutoVerifyEmbed } = require('../utils/embeds');
 const { buildBeginButton }                         = require('../utils/components');
 const memberRepo  = require('../db/memberRepository');
 const eventRepo   = require('../db/eventRepository');
+const joinSourceRepo = require('../db/joinSourceRepository');
+const inviteTracker  = require('../utils/inviteTracker');
 const { rememberRestoredRoles } = require('../utils/autoVerifyRoleGuard');
+
+// Past this, the join is saved as "unknown source" rather than holding up the record
+const SOURCE_LOOKUP_TIMEOUT_MS = 8000;
 
 module.exports = {
   name: 'guildMemberAdd',
@@ -20,6 +25,10 @@ module.exports = {
       return;
     }
 
+    // Started before any await so the invite diff queues in join order, and so the lookup runs
+    // alongside role assignment instead of delaying it. Awaited only when the join is saved.
+    const sourcePromise = lookUpJoinSource(guild, user);
+
     // ---- Assign @Unverified ----
     try {
       const unverifiedRole = guild.roles.cache.get(config.roles.unverifiedRoleId);
@@ -33,8 +42,10 @@ module.exports = {
 
     // ---- Returning member check ----
     let isAutoVerified = false;
+    let isReturning = false;
     try {
       const existing = await memberRepo.findMember(user.id, guild.id);
+      isReturning = Boolean(existing);
       if (existing?.verification_status === 'VERIFIED') {
         isAutoVerified = await autoVerifyReturningMember(member, existing, config, guild);
       }
@@ -49,6 +60,10 @@ module.exports = {
     } catch (err) {
       logger.error(`DB upsert failed for ${user.tag}:`, { error: err.message });
     }
+
+    // Not awaited: the member's verification prompt must never wait on the invite lookup.
+    // saveJoinSource handles its own errors, so there is nothing to catch here.
+    saveJoinSource(member, isReturning, sourcePromise);
 
     if (isAutoVerified) return;
 
@@ -70,6 +85,32 @@ module.exports = {
     await logToChannel(guild, config, `📥 **Member Joined:** ${user.tag} (<@${user.id}>) • Account age: <t:${Math.floor(user.createdTimestamp / 1000)}:R>`);
   },
 };
+
+// ============================================================
+// JOIN SOURCE — which invite brought this member in (never blocks or breaks the join)
+// ============================================================
+function lookUpJoinSource(guild, user) {
+  if (user.bot) return Promise.resolve({ type: inviteTracker.SOURCE.BOT });
+
+  let timer;
+  const timeout = new Promise(resolve => {
+    timer = setTimeout(() => resolve({ type: inviteTracker.SOURCE.UNKNOWN, reason: 'timeout' }), SOURCE_LOOKUP_TIMEOUT_MS);
+  });
+  return Promise.race([inviteTracker.resolveJoin(guild), timeout]).finally(() => clearTimeout(timer));
+}
+
+async function saveJoinSource(member, isReturning, sourcePromise) {
+  try {
+    const source = await sourcePromise;
+    await joinSourceRepo.recordJoin(member.guild.id, member.id, {
+      joinedAt: member.joinedTimestamp ? new Date(member.joinedTimestamp) : new Date(),
+      isRejoin: isReturning,
+      source,
+    });
+  } catch (err) {
+    logger.error(`Join source save failed for ${member.user.tag}:`, { error: err.message });
+  }
+}
 
 // ============================================================
 // AUTO-VERIFY — Returning verified member ka role restore karo

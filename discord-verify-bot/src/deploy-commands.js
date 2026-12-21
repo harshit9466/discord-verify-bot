@@ -126,6 +126,33 @@ const commands = [
         'Only members approved by this mod',
       )),
 
+  // /join-stats — where new members come from and how they found the server
+  new SlashCommandBuilder()
+    .setName('join-stats')
+    .setDescription('Where new members join from and how they found the server (Mods only)')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageRoles)
+    .setContexts(InteractionContextType.Guild)
+    .addStringOption(o => o.setName('period').setDescription('Date range (default: last 30 days)').addChoices(...PERIOD_CHOICES)),
+
+  // /invite-label — give an invite code a readable name in /join-stats
+  new SlashCommandBuilder()
+    .setName('invite-label')
+    .setDescription('Name an invite so /join-stats shows e.g. "Reddit" instead of a code (Mods only)')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageRoles)
+    .setContexts(InteractionContextType.Guild)
+    .addSubcommand(sub => sub
+      .setName('set')
+      .setDescription('Name an invite')
+      .addStringOption(o => o.setName('code').setDescription('Invite code or link, e.g. aBc123 or discord.gg/aBc123').setRequired(true))
+      .addStringOption(o => o.setName('name').setDescription('Readable name, e.g. Reddit r/yoursub').setRequired(true).setMaxLength(40)))
+    .addSubcommand(sub => sub
+      .setName('remove')
+      .setDescription('Remove an invite’s name')
+      .addStringOption(o => o.setName('code').setDescription('Invite code or link').setRequired(true)))
+    .addSubcommand(sub => sub
+      .setName('list')
+      .setDescription('Show the invites the bot is tracking, with their names')),
+
 ].map(cmd => cmd.toJSON());
 
 // ---- Register commands with Discord API ----

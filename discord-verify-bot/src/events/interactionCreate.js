@@ -17,6 +17,9 @@ const { parseReminderStopDays, areReminderButtonsEnabled, parseSnoozeDays } = re
 const rejectionRepo = require('../db/rejectionRepository');
 const reviewLog     = require('../review/reviewLogHandlers');
 const roleCheck     = require('../roleCheck/roleCheckHandlers');
+const joinStats     = require('../joinStats/joinStatsHandlers');
+const joinSourceRepo = require('../db/joinSourceRepository');
+const { classifyHowFound } = require('../utils/howFoundClassifier');
 const { isModerator } = require('../utils/permissions');
 const { withReviewLock } = require('../db/reviewLock');
 const reviewRepo = require('../db/reviewLogRepository');
@@ -615,6 +618,10 @@ async function step_introSubmit(interaction, parts) {
   }
 
   await updateState(guildId, userId, { intro });
+
+  // Feeds /join-stats. Fire-and-forget: a stats failure must never get in the member's way
+  joinSourceRepo.setFoundVia(guildId, userId, classifyHowFound(intro.howFound)).catch(err =>
+    logger.warn(`found_via save failed for ${userId}: ${err.message}`));
 
   if (isEditMode) {
     const updatedState = await getState(guildId, userId);
@@ -1705,6 +1712,8 @@ async function handleSlashCommand(interaction) {
   else if (cmd === 'verify-me')       await cmd_verifyMe(interaction);
   else if (cmd === 'member')          await reviewLog.cmd_member(interaction);
   else if (cmd === 'review-log')      await reviewLog.cmd_reviewLog(interaction);
+  else if (cmd === 'join-stats')      await joinStats.cmd_joinStats(interaction);
+  else if (cmd === 'invite-label')    await joinStats.cmd_inviteLabel(interaction);
   else await interaction.reply({ content: 'Unknown command: /' + cmd, flags: MessageFlags.Ephemeral });
 }
 

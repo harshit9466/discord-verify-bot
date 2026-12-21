@@ -139,6 +139,38 @@ async function initDb() {
       ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS role_check_weekly_at TIMESTAMPTZ;
     `);
 
+    // Join attribution. join_sources = one row per join (which invite brought the member in);
+    // invite_labels = mod-given names for invite codes; members.found_via = category of the intro
+    // form's "How did you find our server?" answer (the answer itself stays encrypted in members.intro).
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS join_sources (
+        id               SERIAL PRIMARY KEY,
+        guild_id         VARCHAR(20)  NOT NULL,
+        discord_user_id  VARCHAR(20)  NOT NULL,
+        joined_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+        is_rejoin        BOOLEAN      NOT NULL DEFAULT false,
+        source_type      VARCHAR(12)  NOT NULL,
+        invite_code      VARCHAR(40),
+        inviter_id       VARCHAR(20),
+        inviter_tag      VARCHAR(40),
+        channel_id       VARCHAR(20)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_join_sources_time ON join_sources(guild_id, joined_at);
+      CREATE INDEX IF NOT EXISTS idx_join_sources_user ON join_sources(guild_id, discord_user_id);
+
+      CREATE TABLE IF NOT EXISTS invite_labels (
+        guild_id     VARCHAR(20)  NOT NULL,
+        invite_code  VARCHAR(40)  NOT NULL,
+        label        VARCHAR(40)  NOT NULL,
+        set_by       VARCHAR(20),
+        set_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (guild_id, invite_code)
+      );
+
+      ALTER TABLE members ADD COLUMN IF NOT EXISTS found_via VARCHAR(20);
+    `);
+
     // Never fatal: a failed backfill must not stop the bot from starting
     await backfillRejectionsFromEvents(client).catch(err =>
       logger.warn('Rejection history backfill skipped: ' + err.message)

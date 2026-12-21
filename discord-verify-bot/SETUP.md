@@ -283,6 +283,13 @@ Railway pe code deploy hone ke baad, config files add karne ka easiest tarika:
 - `modQueueChannelId` correct hai config mein?
 - Bot ko us channel mein Send Messages permission hai?
 
+### `/join-stats` says "Invite tracking is OFF"?
+- Discord only reveals invite usage to a bot that has the **Manage Server** permission, so grant it to the bot's role (`permissions=8` already includes it; a narrowed role may not).
+- The `GuildInvites` gateway intent is enabled in code and is **not** privileged — there is nothing to switch on in the Developer Portal.
+- No restart is needed after granting the permission: tracking switches on by itself at the next join (that first join is saved as "Unknown", later ones are attributed).
+- History is not recoverable: joins from before tracking started have no source. The "How they found us" table is different — it classifies the intro form's answers, so it covers every member who has answered.
+- `/join-stats` and `/invite-label` are new commands: run `npm run deploy-commands` once after deploying.
+
 ---
 
 ## 🗺️ Roadmap — Kya Baaki Hai

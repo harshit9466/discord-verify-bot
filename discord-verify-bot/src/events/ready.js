@@ -9,6 +9,8 @@ const { ActivityType } = require('discord.js');
 const logger = require('../utils/logger');
 const { getAllConfiguredGuilds } = require('../config/configManager');
 const { getTotalVerifiedCount } = require('../db/statsRepository');
+const inviteTracker = require('../utils/inviteTracker');
+const { backfillFoundVia } = require('../db/joinSourceRepository');
 
 
 async function refreshActivity(client) {
@@ -38,6 +40,12 @@ module.exports = {
 
     await refreshActivity(client);
     setInterval(() => refreshActivity(client), 10 * 60 * 1000);
+
+    await inviteTracker.primeGuilds(client, configuredGuilds)
+      .catch(err => logger.warn(`Invite tracking priming failed: ${err.message}`));
+
+    // Not awaited: classifying old intro answers must never delay anything else
+    backfillFoundVia().catch(err => logger.warn(`found_via backfill failed: ${err.message}`));
 
   },
 };

@@ -44,6 +44,7 @@ const client = new Client({
     GatewayIntentBits.Guilds,        // Basic guild info (channels, roles)
     GatewayIntentBits.GuildMembers,  // Member join/leave events (PRIVILEGED)
     GatewayIntentBits.DirectMessages, // Bot DM bhej sake aur receive kar sake
+    GatewayIntentBits.GuildInvites,  // Invite create/delete events, to attribute joins to an invite (NOT privileged)
   ],
   partials: [
     // Partials = incomplete Discord objects handle karne ke liye
