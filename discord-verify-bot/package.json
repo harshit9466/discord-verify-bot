@@ -7,12 +7,13 @@
     "start": "node src/index.js",
     "dev": "nodemon src/index.js",
     "deploy-commands": "node src/deploy-commands.js",
-    "test": "node --test"
+    "test": "node --test \"test/**/*.test.js\""
   },
   "dependencies": {
     "discord.js": "^14.26.4",
     "dotenv": "^16.4.5",
     "pg": "^8.21.0",
+    "pngjs": "^7.0.0",
     "winston": "^3.13.0"
   },
   "devDependencies": {

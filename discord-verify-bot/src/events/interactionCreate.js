@@ -20,6 +20,7 @@ const roleCheck     = require('../roleCheck/roleCheckHandlers');
 const joinStats     = require('../joinStats/joinStatsHandlers');
 const joinSourceRepo = require('../db/joinSourceRepository');
 const { classifyHowFound } = require('../utils/howFoundClassifier');
+const theme         = require('../theme/themeHandlers');
 const { isModerator } = require('../utils/permissions');
 const { withReviewLock } = require('../db/reviewLock');
 const reviewRepo = require('../db/reviewLogRepository');
@@ -84,6 +85,7 @@ async function handleButton(interaction, parts) {
   else if (action === 'panel')   await panel_action(interaction, parts);
   else if (action === 'rl')      await reviewLog.handleButton(interaction, parts);
   else if (action === 'rc')      await roleCheck.handleButton(interaction, parts);
+  else if (action === 'th')      await theme.handleButton(interaction, parts);
   else if (action === 'remind')  await remind_action(interaction, parts);
 }
 
@@ -94,6 +96,7 @@ async function handleSelectMenu(interaction, parts) {
   else if (parts[1] === 'mod' && parts[2] === 'histview') await mod_historyView(interaction, parts);
   else if (parts[1] === 'rl')            await reviewLog.handleSelect(interaction, parts);
   else if (parts[1] === 'rc')            await roleCheck.handleSelect(interaction, parts);
+  else if (parts[1] === 'th')            await theme.handleSelect(interaction, parts);
 }
 
 async function handleRoleSelectMenu(interaction, parts) {
@@ -1245,6 +1248,7 @@ async function panel_action(interaction, parts) {
   else if (sub === 'fix-desync')    await panel_fixDesync(interaction, guildId);
   else if (sub === 'search')        await reviewLog.panel_openLauncher(interaction, guildId);
   else if (sub === 'rolecheck')     await roleCheck.panel_openLauncher(interaction, guildId);
+  else if (sub === 'theme')         await theme.panel_openTheme(interaction, guildId);
 }
 
 async function panel_refresh(interaction, guildId) {
@@ -1257,7 +1261,7 @@ async function panel_refresh(interaction, guildId) {
       modSubRepo.getEnabledCount(guildId),
     ]);
     await interaction.editReply({
-      embeds:     [embeds.buildModPanelEmbed(stats, subscriberCount, days)],
+      embeds:     [embeds.buildModPanelEmbed(stats, subscriberCount, days, guildId)],
       components: components.buildModPanelComponents(guildId),
     });
   } catch (err) {
@@ -1277,7 +1281,7 @@ async function panel_timeRange(interaction, guildId) {
       modSubRepo.getEnabledCount(guildId),
     ]);
     await interaction.editReply({
-      embeds:     [embeds.buildModPanelEmbed(stats, subscriberCount, days)],
+      embeds:     [embeds.buildModPanelEmbed(stats, subscriberCount, days, guildId)],
       components: components.buildModPanelComponents(guildId),
     });
   } catch (err) {
@@ -1772,7 +1776,7 @@ async function cmd_setupModPanel(interaction) {
     ]);
 
     const panelMsg = await interaction.channel.send({
-      embeds:     [embeds.buildModPanelEmbed(stats, subscriberCount, 7)],
+      embeds:     [embeds.buildModPanelEmbed(stats, subscriberCount, 7, guildId)],
       components: components.buildModPanelComponents(guildId),
     });
 

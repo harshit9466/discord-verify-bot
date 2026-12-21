@@ -171,6 +171,31 @@ async function initDb() {
       ALTER TABLE members ADD COLUMN IF NOT EXISTS found_via VARCHAR(20);
     `);
 
+    // Seasonal theme: current state + snapshot of what it changed, and the original images
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS guild_themes (
+        guild_id        VARCHAR(20)  PRIMARY KEY,
+        theme           VARCHAR(30)  NOT NULL,
+        status          VARCHAR(20)  NOT NULL DEFAULT 'OFF',
+        snapshot        JSONB        NOT NULL DEFAULT '{}',
+        changed_by      VARCHAR(20),
+        changed_by_tag  VARCHAR(40),
+        changed_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+        last_result     JSONB
+      );
+      CREATE TABLE IF NOT EXISTS guild_theme_blobs (
+        guild_id  VARCHAR(20)  NOT NULL,
+        blob_key  VARCHAR(30)  NOT NULL,
+        mime      VARCHAR(40)  NOT NULL,
+        data      BYTEA        NOT NULL,
+        saved_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (guild_id, blob_key)
+      );
+      ALTER TABLE guild_themes ADD COLUMN IF NOT EXISTS skipped_parts JSONB NOT NULL DEFAULT '[]';
+      ALTER TABLE guild_themes ADD COLUMN IF NOT EXISTS hat_style     VARCHAR(20);
+      ALTER TABLE guild_themes ADD COLUMN IF NOT EXISTS hat_placement JSONB;
+    `);
+
     // Never fatal: a failed backfill must not stop the bot from starting
     await backfillRejectionsFromEvents(client).catch(err =>
       logger.warn('Rejection history backfill skipped: ' + err.message)
